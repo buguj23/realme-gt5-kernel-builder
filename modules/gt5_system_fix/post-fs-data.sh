@@ -1,24 +1,100 @@
 #!/system/bin/sh
-# Post-fs-data hook for Realme GT5 (RMX3820 / 22635) System Fixes:
+# Post-fs-data hook for Realme GT5 (RMX3820 / 22635) System Fixes (v1.1.0):
 # 1. Replace stale /odm/overlay/android_framework_res_overlay.display.product.22635.apk
-#    (1440x3216 top-left cutout M -720,0..L -500,128) with the official Oplus-signed
-#    /mnt/vendor/my_product/overlay/u.android_framework_res_overlay.display.product.22635.apk
-#    (1240x2772 exact center punch-hole M -58,0..L 58,138, identical packageName & V3 cert).
+#    (1440x3216 top-left cutout) with official Oplus-signed 22635 center punch-hole overlay.
+# 2. Byte-verified surgical patch for vendor/odm camera HAL libraries before class hal starts:
+#    - /vendor/lib64/hw/com.qti.chi.override.so & /vendor/lib64/libchifeature2.so:
+#      NOP double-free of ChiStream* at 0xe59bc (ChiFeature2Base::DestroyFeatureData+1740),
+#      hidden by ColorOS 15 jemalloc but fatal under Android 16 Scudo.
+#    - /odm/lib64/camera/components/com.oplus.node.sstabrealt.so:
+#      NOP uninitialized pointer frees at 0x4b828 & 0x4b83c (JsonUtils::FreeConfiguration)
+#      that trigger Scudo tagged-pointer aborts on EIS video teardown.
 
-SRC="/mnt/vendor/my_product/overlay/u.android_framework_res_overlay.display.product.22635.apk"
-DST="/odm/overlay/android_framework_res_overlay.display.product.22635.apk"
 STATE_DIR="/data/adb/gt5_system_fix"
+CAM_CACHE="$STATE_DIR/cam_patch"
+mkdir -p "$CAM_CACHE" 2>/dev/null
+
+# --- 1. Display cutout base RRO replacement ---
+SRC_RRO="/mnt/vendor/my_product/overlay/u.android_framework_res_overlay.display.product.22635.apk"
+DST_RRO="/odm/overlay/android_framework_res_overlay.display.product.22635.apk"
 IDMAP_MARK="$STATE_DIR/.idmap_refreshed_v1"
 
-if [ -f "$SRC" ] && [ -f "$DST" ]; then
-  mount -o bind,ro "$SRC" "$DST" 2>/dev/null || mount --bind "$SRC" "$DST" 2>/dev/null || true
-
-  mkdir -p "$STATE_DIR" 2>/dev/null
+if [ -f "$SRC_RRO" ] && [ -f "$DST_RRO" ]; then
+  if ! grep -q " $DST_RRO " /proc/mounts 2>/dev/null; then
+    mount -o bind,ro "$SRC_RRO" "$DST_RRO" 2>/dev/null || mount --bind "$SRC_RRO" "$DST_RRO" 2>/dev/null || true
+  fi
   if [ ! -f "$IDMAP_MARK" ]; then
     rm -f /data/resource-cache/odm@overlay@android_framework_res_overlay.display.product.22635.apk@idmap 2>/dev/null
     rm -f /data/adb/modules/zygisk_vector/.resource-cache/odm@overlay@android_framework_res_overlay.display.product.22635.apk@idmap 2>/dev/null
     touch "$IDMAP_MARK" 2>/dev/null
   fi
 fi
+
+# --- 2. Byte-verified Camera HAL Scudo crash patches ---
+read_hex4() {
+  /system/bin/od -An -tx1 -N4 -j "$2" "$1" 2>/dev/null | tr -d ' \t\r\n'
+}
+
+patch_and_bind_so() {
+  src="$1"
+  name="$2"
+  shift 2
+  [ -f "$src" ] || return 0
+  # Skip if already bind-mounted
+  grep -q " $src " /proc/mounts 2>/dev/null && return 0
+
+  dst="$CAM_CACHE/$name"
+  stamp_file="$CAM_CACHE/${name}.stamp"
+  cur_stamp="$(/system/bin/stat -c '%s_%Y' "$src" 2>/dev/null)"
+  old_stamp="$(cat "$stamp_file" 2>/dev/null)"
+
+  if [ ! -f "$dst" ] || [ -z "$cur_stamp" ] || [ "$cur_stamp" != "$old_stamp" ]; then
+    # Verify all expected original 4-byte opcodes before patching
+    ok=1
+    set -- "$@"
+    i=1
+    n=$#
+    while [ "$i" -le "$n" ]; do
+      eval off=\$$i
+      j=$((i + 1))
+      eval exp=\$$j
+      got="$(read_hex4 "$src" "$off")"
+      if [ "$got" != "$exp" ]; then
+        ok=0
+        break
+      fi
+      i=$((i + 2))
+    done
+    [ "$ok" -eq 1 ] || return 0
+
+    tmp="${dst}.tmp"
+    cp "$src" "$tmp" 2>/dev/null || return 0
+    i=1
+    while [ "$i" -le "$n" ]; do
+      eval off=\$$i
+      /system/bin/printf '\037\040\003\325' | /system/bin/dd of="$tmp" bs=1 seek="$off" count=4 conv=notrunc 2>/dev/null
+      if [ "$(read_hex4 "$tmp" "$off")" != "1f2003d5" ]; then
+        rm -f "$tmp"
+        return 0
+      fi
+      i=$((i + 2))
+    done
+    chmod 644 "$tmp"
+    chown 0:0 "$tmp" 2>/dev/null || true
+    chcon u:object_r:vendor_file:s0 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$dst"
+    printf '%s\n' "$cur_stamp" > "$stamp_file"
+  fi
+
+  chmod 644 "$dst" 2>/dev/null || true
+  chcon u:object_r:vendor_file:s0 "$dst" 2>/dev/null || true
+  mount -o bind,ro "$dst" "$src" 2>/dev/null || mount --bind "$dst" "$src" 2>/dev/null || true
+}
+
+# 0xe59bc = 940476: bl 0x472858 <free@plt> (a7330e94) -> nop (1f2003d5)
+patch_and_bind_so "/vendor/lib64/hw/com.qti.chi.override.so" "com.qti.chi.override.so" 940476 "a7330e94"
+patch_and_bind_so "/vendor/lib64/libchifeature2.so" "libchifeature2.so" 940476 "a7330e94"
+# 0x4b828 = 309288 (46420094), 0x4b83c = 309308 (41420094) -> nop (1f2003d5)
+patch_and_bind_so "/odm/lib64/camera/components/com.oplus.node.sstabrealt.so" "com.oplus.node.sstabrealt.so" 309288 "46420094" 309308 "41420094"
 
 exit 0

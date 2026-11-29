@@ -1,9 +1,15 @@
 #!/system/bin/sh
-# Late-start service for GT5 System Fix:
-# Ensures one-time migration off workaround cutout overlays & grants WallpaperPicker media permission.
+# Late-start service for GT5 System Fix (v1.1.0):
+# 1. One-time migration off workaround cutout overlays & grant WallpaperPicker media permissions.
+# 2. Ensure exact 68px circular punch-hole overlay (586,40:654,108) & symmetrical statusbar padding.
+# 3. Fast-fail non-VPN TCP connections from WallpaperPicker (Google Backdrop) via tcp-reset so
+#    Wallpaper picker opens in <0.5s instead of hanging 23s when VPN is off, while preserving
+#    online Backdrop wallpapers whenever VPN (tun+) is active.
 
 STATE_DIR="/data/adb/gt5_system_fix"
 MIGRATE_MARK="$STATE_DIR/.migrated_v1"
+MIGRATE_V11="$STATE_DIR/.migrated_v110"
+CUTOUT_SPEC="M 0,40 a 34,34 0 1 0 0,68 a 34,34 0 1 0 0,-68 Z"
 
 # Wait for boot completion
 i=0
@@ -15,14 +21,47 @@ sleep 3
 
 mkdir -p "$STATE_DIR" 2>/dev/null
 
+# --- 1. One-time v1.0.0 migration ---
 if [ ! -f "$MIGRATE_MARK" ]; then
-  # Switch cutout from notchbarkillerleft workaround back to fixed Device Default (22635 center hole)
   cmd overlay disable com.android.internal.display.cutout.emulation.notchbarkillerleft >/dev/null 2>&1 || true
   cmd overlay disable com.android.internal.display.cutout.emulation.notchbarkiller >/dev/null 2>&1 || true
-  # Ensure WallpaperPicker has READ_MEDIA_IMAGES for My Photos selection
   pm grant com.google.android.apps.wallpaper android.permission.READ_MEDIA_IMAGES >/dev/null 2>&1 || true
   pm grant com.google.android.apps.wallpaper android.permission.READ_MEDIA_VISUAL_USER_SELECTED >/dev/null 2>&1 || true
   touch "$MIGRATE_MARK" 2>/dev/null
+fi
+
+# --- 2. Exact 68px circular cutout & symmetrical statusbar padding ---
+if ! cmd overlay list 2>/dev/null | grep -q '\[x\] com.android.shell:gt5_exact_hole'; then
+  cmd overlay fabricate --target android --name gt5_exact_hole \
+    android:string/config_mainBuiltInDisplayCutout 0x03 "$CUTOUT_SPEC" >/dev/null 2>&1 || true
+  cmd overlay enable com.android.shell:gt5_exact_hole >/dev/null 2>&1 || true
+  cmd overlay set-priority com.android.shell:gt5_exact_hole highest >/dev/null 2>&1 || true
+fi
+
+if [ ! -f "$MIGRATE_V11" ]; then
+  cmd overlay disable com.android.shell:gt5_center_cutout >/dev/null 2>&1 || true
+  cmd overlay disable com.android.shell:gt5_exact_hole_rect >/dev/null 2>&1 || true
+  # Symmetrical margins (L=74px, R=76px) and vertical center co-axial with physical hole (y=74px)
+  settings put system statusbar_extra_padding_start 18 >/dev/null 2>&1 || true
+  settings put system statusbar_extra_padding_end 4 >/dev/null 2>&1 || true
+  settings put system statusbar_extra_padding_top 6 >/dev/null 2>&1 || true
+  touch "$MIGRATE_V11" 2>/dev/null
+fi
+
+# Trigger LocalDisplayAdapter cutout reload only if not already active on boot
+if ! dumpsys display 2>/dev/null | grep -q 'cutoutSpec={M 0,40 a 34,34'; then
+  cmd overlay enable com.android.internal.display.cutout.emulation.hole >/dev/null 2>&1 || true
+  sleep 1.5
+  cmd overlay disable com.android.internal.display.cutout.emulation.hole >/dev/null 2>&1 || true
+fi
+
+# --- 3. WallpaperPicker instant load without VPN (preserve online Backdrop over tun+) ---
+WP_UID="$(pm list packages -U com.google.android.apps.wallpaper 2>/dev/null | sed -n 's/^package:com\.google\.android\.apps\.wallpaper uid://p' | tr -d '\r\n ')"
+if [ -n "$WP_UID" ]; then
+  iptables -w 5 -C OUTPUT -m owner --uid-owner "$WP_UID" ! -o tun+ -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || \
+    iptables -w 5 -I OUTPUT 1 -m owner --uid-owner "$WP_UID" ! -o tun+ -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
+  ip6tables -w 5 -C OUTPUT -m owner --uid-owner "$WP_UID" ! -o tun+ -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || \
+    ip6tables -w 5 -I OUTPUT 1 -m owner --uid-owner "$WP_UID" ! -o tun+ -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
 fi
 
 exit 0
