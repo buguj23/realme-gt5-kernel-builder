@@ -82,13 +82,14 @@ if pm path com.sharp.qnn >/dev/null 2>&1; then
   fi
 fi
 
-# --- 5. Disable IconifyComponentAMGC overlay (causes EIO in unmounted app namespaces) ---
-# Iconify/service.sh re-enables IconifyComponentAMGC.overlay ~14s after boot_completed.
-cmd overlay disable IconifyComponentAMGC.overlay >/dev/null 2>&1 || true
-(
-  sleep 22
+# --- 5. Disable IconifyComponentAMGC overlay if Iconify module is present ---
+if [ -d /data/adb/modules/Iconify ] && [ ! -f /data/adb/modules/Iconify/disable ]; then
   cmd overlay disable IconifyComponentAMGC.overlay >/dev/null 2>&1 || true
-) </dev/null >/dev/null 2>&1 &
+  (
+    sleep 22
+    cmd overlay disable IconifyComponentAMGC.overlay >/dev/null 2>&1 || true
+  ) </dev/null >/dev/null 2>&1 &
+fi
 
 # --- 6. Mirror Gt5WallpaperEffects.apk into /data/app (YukiSU umount_modules resilience) ---
 WE_PKG="com.gt5.wallpapereffects"
