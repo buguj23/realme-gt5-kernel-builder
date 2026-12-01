@@ -110,4 +110,19 @@ if [ -f "$WE_APK" ]; then
   esac
 fi
 
+# --- 7. Align mapped persist.sys.usb.config / sys.usb.config with bionic libc ("mtp") ---
+# Infinity-X bionic custom_rom_hide returns "mtp" for persist.sys.usb.config & sys.usb.config;
+# align mapped /dev/__properties__ in-place (skip-svc, zero ADB disruption) so mapped area == libc.
+RP="/data/adb/ksu/bin/resetprop"
+if [ -x "$RP" ]; then
+  if [ "$("$RP" persist.sys.usb.config 2>/dev/null)" != "mtp" ]; then
+    "$RP" -n persist.sys.usb.config mtp >/dev/null 2>&1 || true
+    "$RP" -c -Z persist.sys.usb.config >/dev/null 2>&1 || true
+  fi
+  if [ "$("$RP" sys.usb.config 2>/dev/null)" != "mtp" ]; then
+    "$RP" -n sys.usb.config mtp >/dev/null 2>&1 || true
+    "$RP" -c -Z sys.usb.config >/dev/null 2>&1 || true
+  fi
+fi
+
 exit 0

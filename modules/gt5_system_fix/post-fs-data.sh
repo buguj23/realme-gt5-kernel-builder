@@ -10,9 +10,11 @@
 #      NOP uninitialized pointer frees at 0x4b828 & 0x4b83c (JsonUtils::FreeConfiguration)
 #      that trigger Scudo tagged-pointer aborts on EIS video teardown.
 
+MODDIR="${0%/*}"
 STATE_DIR="/data/adb/gt5_system_fix"
-CAM_CACHE="$STATE_DIR/cam_patch"
-mkdir -p "$CAM_CACHE" 2>/dev/null
+CAM_CACHE="$MODDIR/.cam_patch"
+mkdir -p "$STATE_DIR" "$CAM_CACHE" 2>/dev/null
+rm -rf "$STATE_DIR/cam_patch" "$STATE_DIR/sys_patch" 2>/dev/null || true
 
 # --- 1. Display cutout base RRO replacement ---
 SRC_RRO="/mnt/vendor/my_product/overlay/u.android_framework_res_overlay.display.product.22635.apk"
@@ -21,7 +23,8 @@ IDMAP_MARK="$STATE_DIR/.idmap_refreshed_v1"
 
 if [ -f "$SRC_RRO" ] && [ -f "$DST_RRO" ]; then
   if ! grep -q " $DST_RRO " /proc/mounts 2>/dev/null; then
-    mount -o bind,ro "$SRC_RRO" "$DST_RRO" 2>/dev/null || mount --bind "$SRC_RRO" "$DST_RRO" 2>/dev/null || true
+    mount -o bind "$SRC_RRO" "$DST_RRO" 2>/dev/null || true
+    mount -o remount,ro,bind "$DST_RRO" 2>/dev/null || true
   fi
   if [ ! -f "$IDMAP_MARK" ]; then
     rm -f /data/resource-cache/odm@overlay@android_framework_res_overlay.display.product.22635.apk@idmap 2>/dev/null
@@ -88,7 +91,9 @@ patch_and_bind_so() {
 
   chmod 644 "$dst" 2>/dev/null || true
   chcon u:object_r:vendor_file:s0 "$dst" 2>/dev/null || true
-  mount -o bind,ro "$dst" "$src" 2>/dev/null || mount --bind "$dst" "$src" 2>/dev/null || true
+  mount -o bind "$dst" "$src" 2>/dev/null || true
+  mount -o remount,ro,bind "$src" 2>/dev/null || true
+  [ -x /data/adb/ksud ] && /data/adb/ksud umount add "$src" -f 2 >/dev/null 2>&1 || true
 }
 
 # 0xe59bc = 940476: bl 0x472858 <free@plt> (a7330e94) -> nop (1f2003d5)
@@ -104,21 +109,33 @@ patch_and_bind_so "/odm/lib64/camera/components/com.oplus.node.sstabrealt.so" "c
 # (ENOENT), AOSP calls JNI FatalError and kills every app_zygote isolated process.
 # Patch 0x26b544 (2536772): ldrb w8, [x20, #0x88] (88224239) -> b 0x26b4ac (daffff17)
 # to fall back cleanly to FileDescriptorInfo::DetachSocket() (/dev/null) on open() failure.
+# Stage under $MODDIR/system/lib64 so Kagami mounts it as a read-only overlay (no /adb/
+# bind-mount root exposed in /proc/self/mountinfo, clean /system/lib64 path in /proc/self/maps).
 patch_libandroid_runtime() {
   src="/system/lib64/libandroid_runtime.so"
   [ -f "$src" ] || return 0
-  grep -q " $src " /proc/mounts 2>/dev/null && return 0
 
-  sys_cache="$STATE_DIR/sys_patch"
-  mkdir -p "$sys_cache" 2>/dev/null
-  dst="$sys_cache/libandroid_runtime.so"
-  stamp_file="$sys_cache/libandroid_runtime.so.stamp"
+  sys_dir="$MODDIR/system/lib64"
+  dst="$sys_dir/libandroid_runtime.so"
+  stamp_file="$STATE_DIR/libandroid_runtime.so.stamp"
   cur_stamp="$(/system/bin/stat -c '%s_%Y' "$src" 2>/dev/null)"
   old_stamp="$(cat "$stamp_file" 2>/dev/null)"
 
   if [ ! -f "$dst" ] || [ -z "$cur_stamp" ] || [ "$cur_stamp" != "$old_stamp" ]; then
     got="$(read_hex4 "$src" 2536772)"
-    [ "$got" = "88224239" ] || return 0
+    # Already patched (e.g. script re-run after overlay mounted): leave intact
+    [ "$got" = "daffff17" ] && return 0
+    if [ "$got" != "88224239" ]; then
+      # Newer ROM binary with different layout: remove any stale overlay copy
+      rm -f "$dst" "$stamp_file" 2>/dev/null || true
+      rmdir "$sys_dir" 2>/dev/null || true
+      return 0
+    fi
+    mkdir -p "$sys_dir" 2>/dev/null || return 0
+    chmod 755 "$sys_dir" 2>/dev/null || true
+    chown 0:0 "$sys_dir" 2>/dev/null || true
+    chcon u:object_r:system_lib_file:s0 "$sys_dir" 2>/dev/null || true
+
     tmp="${dst}.tmp"
     cp "$src" "$tmp" 2>/dev/null || return 0
     /system/bin/printf '\332\377\377\027' | /system/bin/dd of="$tmp" bs=1 seek=2536772 count=4 conv=notrunc 2>/dev/null
@@ -133,11 +150,73 @@ patch_libandroid_runtime() {
     printf '%s\n' "$cur_stamp" > "$stamp_file"
   fi
 
-  chmod 644 "$dst" 2>/dev/null || true
-  chcon u:object_r:system_lib_file:s0 "$dst" 2>/dev/null || true
-  mount -o bind,ro "$dst" "$src" 2>/dev/null || mount --bind "$dst" "$src" 2>/dev/null || true
+  if [ -f "$dst" ]; then
+    chmod 755 "$sys_dir" 2>/dev/null || true
+    chown 0:0 "$sys_dir" 2>/dev/null || true
+    chcon u:object_r:system_lib_file:s0 "$sys_dir" 2>/dev/null || true
+    chmod 644 "$dst" 2>/dev/null || true
+    chown 0:0 "$dst" 2>/dev/null || true
+    chcon u:object_r:system_lib_file:s0 "$dst" 2>/dev/null || true
+  fi
 }
 
 patch_libandroid_runtime
+
+# --- 4. Enable Android vold App Data Isolation (fixes FUSE /Android/data isolation) ---
+RP="/data/adb/ksu/bin/resetprop"
+if [ "$(getprop persist.sys.vold_app_data_isolation_enabled 2>/dev/null)" != "1" ]; then
+  setprop persist.sys.vold_app_data_isolation_enabled 1 2>/dev/null || true
+fi
+
+# --- 5. Align GSI generic/infinity build properties to RMX3820 before Zygote starts ---
+# Runs in post-fs-data before zygote64 initializes android.os.Build.* so Java Build constants,
+# native libc, and mapped /dev/__properties__ areas are 100% consistent (zero generic tokens).
+if [ -x "$RP" ]; then
+  REL="$("$RP" ro.build.version.release 2>/dev/null)"
+  BID="$("$RP" ro.build.id 2>/dev/null)"
+  INC="$("$RP" ro.build.version.incremental 2>/dev/null)"
+  [ -n "$REL" ] || REL="16"
+  [ -n "$BID" ] || BID="BP4A.251205.006"
+  [ -n "$INC" ] || INC="1795694685"
+  FP="realme/RMX3820/RE5C33:${REL}/${BID}/${INC}:user/release-keys"
+  DESC="RMX3820-user ${REL} ${BID} ${INC} release-keys"
+
+  align_prop() {
+    cur="$("$RP" "$1" 2>/dev/null)"
+    [ "$cur" = "$2" ] || "$RP" -n "$1" "$2" >/dev/null 2>&1 || true
+  }
+
+  align_prop ro.product.brand realme
+  align_prop ro.product.system.brand realme
+  align_prop ro.product.system_ext.brand realme
+  align_prop ro.product.product.brand realme
+
+  align_prop ro.product.system.device RE5C33
+  align_prop ro.product.system_ext.device RE5C33
+  align_prop ro.product.product.device RE5C33
+
+  align_prop ro.product.system.name RMX3820
+  align_prop ro.product.system_ext.name RMX3820
+  align_prop ro.product.product.name RMX3820
+
+  align_prop ro.product.system.manufacturer realme
+  align_prop ro.product.system_ext.manufacturer realme
+  align_prop ro.product.product.manufacturer realme
+
+  align_prop ro.product.system.model RMX3820
+  align_prop ro.product.system_ext.model RMX3820
+  align_prop ro.product.product.model RMX3820
+
+  align_prop ro.build.flavor RMX3820-user
+  align_prop ro.build.description "$DESC"
+
+  align_prop ro.build.fingerprint "$FP"
+  align_prop ro.system.build.fingerprint "$FP"
+  align_prop ro.system_ext.build.fingerprint "$FP"
+  align_prop ro.product.build.fingerprint "$FP"
+
+  # Rebuild/compact modified property areas so layout, serials, and residual values stay clean
+  "$RP" -c >/dev/null 2>&1 || true
+fi
 
 exit 0

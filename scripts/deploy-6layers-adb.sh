@@ -146,8 +146,8 @@ run_stage1() {
   for feat in unshare_mnt selinux_hide kernel_umount hide_bootloader kasumi; do
     run_root "$ksud feature set-save $feat 1 2>&1 || true"
   done
-  # Configure Kagami + Kasumi zero-mount stealth backend
-  run_root "$ksud kagami config merge-json '{\"kasumi_enabled\":true,\"enable_stealth\":true,\"enable_mount_hide\":true,\"enable_overlay_xattr_hide\":true,\"enable_statfs_spoof\":true,\"enable_maps_spoof\":true}' 2>&1 || true"
+  # Configure Kagami + Kasumi zero-mount stealth backend (mountsource=overlay avoids KSU TLS residue on old-KMI fallback)
+  run_root "$ksud kagami config merge-json '{\"kasumi_enabled\":true,\"enable_stealth\":true,\"enable_mount_hide\":true,\"enable_overlay_xattr_hide\":true,\"enable_statfs_spoof\":true,\"enable_maps_spoof\":true,\"mountsource\":\"overlay\"}' 2>&1 || true"
   run_root "$ksud kagami kasumi enable 2>&1 || true"
   # Disable built-in YukiZygisk before installing standalone YukiZygisk (strict mutual exclusion!)
   run_root "$ksud feature set-save yukizygisk 0"
@@ -220,18 +220,29 @@ run_config() {
       content insert --uri content://lineagesettings/secure --bind name:s:button_backlight_timeout --bind value:s:0 2>/dev/null || true
     fi
 
+    # Enable Android vold App Data Isolation so FuseHide / FUSE hides other apps' /Android/data/<pkg>
+    setprop persist.sys.vold_app_data_isolation_enabled 1
+
+    # Refresh Yukari service-filter targets for all installed user apps
+    if [ -x /data/adb/modules/Yukari/action.sh ]; then
+      sh /data/adb/modules/Yukari/action.sh >/dev/null 2>&1 || true
+    fi
+
     # Configure YukiZygisk v0.5.0+: anonymous memory + yukilinker + Skip & unmount on denylist
     if [ -x /data/adb/modules/yukizygisk/bin/yzctl ]; then
       /data/adb/modules/yukizygisk/bin/yzctl config set anonymous_memory true yukilinker true denylist_mode 1 || true
     fi
 
-    # Register Vector dex2oat bind-mounts in YukiSU kernel umount table (prevents Mount loophole + Found LSPHook)
+    # Configure Kagami overlay mountsource to 'overlay' (avoids legacy KSU mount-token residue)
+    if [ -f /data/adb/ksu/kagami/config.json ]; then
+      sed -i 's/\"mountsource\"[[:space:]]*:[[:space:]]*\"KSU\"/\"mountsource\": \"overlay\"/' /data/adb/ksu/kagami/config.json || true
+    fi
+
+    # Register Vector dex2oat bind-mounts in YukiSU kernel umount table using clean space-separated format
+    # (avoids ksud umount save writing tab/header lines that break boot-time apply)
     $ksud umount add /apex/com.android.art/bin/dex2oat32 -f 2 2>&1 || true
     $ksud umount add /apex/com.android.art/bin/dex2oat64 -f 2 2>&1 || true
-    $ksud umount save 2>&1 || true
-    if [ -f /data/adb/ksu/.umount ]; then
-      grep -vE '^---|^[{}]' /data/adb/ksu/.umount > /data/adb/ksu/.umount.tmp && mv /data/adb/ksu/.umount.tmp /data/adb/ksu/.umount
-    fi
+    printf '# KernelSU umount configuration\n/apex/com.android.art/bin/dex2oat64 2\n/apex/com.android.art/bin/dex2oat32 2\n' > /data/adb/ksu/.umount
 
     # Specter non-destructive config: let ROM bionic/frameworks patches + YukiSU hide_bootloader + OMK handle props/TEE
     # (enabling Specter crom_props/rom_fingerprint/prop_handler deletes ro.build.fingerprint & triggers Property Modified)
@@ -255,6 +266,15 @@ run_config() {
     if [ -f /data/adb/modules/specter/features/hma.sh ]; then
       sh /data/adb/modules/specter/features/hma.sh || true
     fi
+  "
+  # Adapt Specter scripts/WebUI for YukiSU + YukiZygisk
+  local script_dir
+  script_dir="$(cd "$(dirname "$0")" && pwd)"
+  if [ -f "$script_dir/patch-specter-yukisu.sh" ]; then
+    "${ADB[@]}" push "$script_dir/patch-specter-yukisu.sh" /data/local/tmp/patch-specter-yukisu.sh >/dev/null
+    run_root "sh /data/local/tmp/patch-specter-yukisu.sh && rm -f /data/local/tmp/patch-specter-yukisu.sh"
+  fi
+  run_root "
 
     # Align OhMyKeymint device brand with vendor (realme RMX3820) when GSI ro.product.brand=generic
     if [ -f /data/misc/keystore/omk/config.toml ]; then

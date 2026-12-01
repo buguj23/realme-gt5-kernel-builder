@@ -280,6 +280,26 @@ def patch_sepolicy_user_build_compat(src: Path) -> None:
         return f"userdebug_or_eng(`\n{stripped}\n')\n"
     _patch_text(adbd_te, guard_adbd_adbroot)
 
+    # Guard adbroot domain type & rules in adbroot.te with userdebug_or_eng(...) so user builds
+    # do not materialize u:r:adbroot:s0 in live SELinux policy, while keeping adbroot_exec
+    # declared so system_ext_file_contexts remains valid.
+    adbroot_te = src / "device/lineage/sepolicy/common/private/adbroot.te"
+    def guard_adbroot_domain(text: str) -> str:
+        if "userdebug_or_eng(" in text or "type adbroot" not in text:
+            return text
+        keep_lines = []
+        guard_lines = []
+        for line in text.splitlines():
+            s = line.strip()
+            if s.startswith("type adbroot_exec"):
+                keep_lines.append(line)
+            else:
+                guard_lines.append(line)
+        kept = ("\n".join(keep_lines) + "\n\n") if keep_lines else ""
+        guarded = "\n".join(guard_lines).strip()
+        return f"{kept}userdebug_or_eng(`\n{guarded}\n')\n"
+    _patch_text(adbroot_te, guard_adbroot_domain)
+
 
 def patch_oplus_udfps_extension(src: Path) -> None:
     """Apply OPLUS/OPPO/Realme optical UDFPS Z-order fix in SurfaceFlinger UdfpsExtension.cpp."""
@@ -731,6 +751,19 @@ def patch_yokeshiq_bionic_lineage_hide(src: Path) -> None:
             label="bionic/custom_rom_hide.cpp:filter_at",
         )
 
+        # 6b. Do not spoof persist.sys.usb.config / sys.usb.config in bionic libc (avoids
+        # mapped /dev/__properties__ vs native libc contradiction whenever USB config != "mtp")
+        for usb_prop_line in (
+            '    {"persist.sys.usb.config", "mtp"},\n',
+            '    {"sys.usb.config", "mtp"},\n',
+        ):
+            if usb_prop_line in text:
+                text = text.replace(
+                    usb_prop_line,
+                    f"    // {usb_prop_line.strip()} // disabled to avoid prop-area mismatch\n",
+                    1,
+                )
+
         return text
 
     _patch_text(hide_cpp, transform)
@@ -836,6 +869,9 @@ def patch_yokeshiq_frameworks_base_lineage_hide(src: Path) -> int:
 
     # 2. AssetManager.java
     def _asset_manager(t: str) -> str:
+        # Rename LINEAGE_APK_PATH constant so reflection scans do not find the LineageOS field name
+        if "LINEAGE_APK_PATH" in t:
+            t = t.replace("LINEAGE_APK_PATH", "OEM_PLATFORM_APK_PATH")
         return _replace_once_or_checked(
             t,
             "    public @NonNull String[] getApkPaths() {\n"
