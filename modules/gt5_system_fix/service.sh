@@ -1,11 +1,15 @@
 #!/system/bin/sh
-# Late-start service for GT5 System Fix (v1.1.0):
+# Late-start service for GT5 System Fix (v1.2.0):
 # 1. One-time migration off workaround cutout overlays & grant WallpaperPicker media permissions.
 # 2. Ensure exact 68px circular punch-hole overlay (586,40:654,108) & symmetrical statusbar padding.
 # 3. Fast-fail non-VPN TCP connections from WallpaperPicker (Google Backdrop) via tcp-reset so
 #    Wallpaper picker opens in <0.5s instead of hanging 23s when VPN is off, while preserving
 #    online Backdrop wallpapers whenever VPN (tun+) is active.
+# 4. Fix SHARP QNN v1.2.1 batch-compile toast IllegalFormatConversionException (%d -> %s).
+# 5. Disable broken IconifyComponentAMGC overlay (causes EIO in unmounted app namespaces).
+# 6. Mirror Gt5WallpaperEffects.apk into /data/app for YukiSU umount_modules resilience.
 
+MODDIR="${0%/*}"
 STATE_DIR="/data/adb/gt5_system_fix"
 MIGRATE_MARK="$STATE_DIR/.migrated_v1"
 MIGRATE_V11="$STATE_DIR/.migrated_v110"
@@ -76,6 +80,33 @@ if pm path com.sharp.qnn >/dev/null 2>&1; then
     cmd overlay set-priority com.android.shell:gt5_sharp_qnn_fmt highest >/dev/null 2>&1 || true
     cmd overlay set-priority com.android.shell:gt5_sharp_qnn_fmt_zh highest >/dev/null 2>&1 || true
   fi
+fi
+
+# --- 5. Disable IconifyComponentAMGC overlay (causes EIO in unmounted app namespaces) ---
+# Iconify/service.sh re-enables IconifyComponentAMGC.overlay ~14s after boot_completed.
+cmd overlay disable IconifyComponentAMGC.overlay >/dev/null 2>&1 || true
+(
+  sleep 22
+  cmd overlay disable IconifyComponentAMGC.overlay >/dev/null 2>&1 || true
+) </dev/null >/dev/null 2>&1 &
+
+# --- 6. Mirror Gt5WallpaperEffects.apk into /data/app (YukiSU umount_modules resilience) ---
+WE_PKG="com.gt5.wallpapereffects"
+WE_APK="$MODDIR/system/system_ext/app/Gt5WallpaperEffects/Gt5WallpaperEffects.apk"
+if [ -f "$WE_APK" ]; then
+  cur_path="$(pm path "$WE_PKG" 2>/dev/null | head -n 1)"
+  case "$cur_path" in
+    package:/data/app/*)
+      apk_hash="$(md5sum "$WE_APK" 2>/dev/null | awk '{print $1}')"
+      prev_hash="$(cat "$STATE_DIR/we_apk.md5" 2>/dev/null)"
+      if [ -n "$apk_hash" ] && [ "$apk_hash" != "$prev_hash" ]; then
+        pm install -r -g "$WE_APK" >/dev/null 2>&1 && printf '%s\n' "$apk_hash" > "$STATE_DIR/we_apk.md5"
+      fi
+      ;;
+    *)
+      pm install -r -g "$WE_APK" >/dev/null 2>&1 && md5sum "$WE_APK" 2>/dev/null | awk '{print $1}' > "$STATE_DIR/we_apk.md5"
+      ;;
+  esac
 fi
 
 exit 0

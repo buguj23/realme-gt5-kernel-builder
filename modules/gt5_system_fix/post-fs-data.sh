@@ -97,4 +97,47 @@ patch_and_bind_so "/vendor/lib64/libchifeature2.so" "libchifeature2.so" 940476 "
 # 0x4b828 = 309288 (46420094), 0x4b83c = 309308 (41420094) -> nop (1f2003d5)
 patch_and_bind_so "/odm/lib64/camera/components/com.oplus.node.sstabrealt.so" "com.oplus.node.sstabrealt.so" 309288 "46420094" 309308 "41420094"
 
+# --- 3. Byte-verified app_zygote crash fix (/system/lib64/libandroid_runtime.so) ---
+# When app_zygote (uid >= 10000, e.g. com.android.chrome_zygote) forks an isolated child,
+# FileDescriptorInfo::ReopenOrDetach() calls open() on inherited zygote64 FD
+# /system/framework/org.lineageos.platform-res.apk; if blocked by bionic custom_rom_hide
+# (ENOENT), AOSP calls JNI FatalError and kills every app_zygote isolated process.
+# Patch 0x26b544 (2536772): ldrb w8, [x20, #0x88] (88224239) -> b 0x26b4ac (daffff17)
+# to fall back cleanly to FileDescriptorInfo::DetachSocket() (/dev/null) on open() failure.
+patch_libandroid_runtime() {
+  src="/system/lib64/libandroid_runtime.so"
+  [ -f "$src" ] || return 0
+  grep -q " $src " /proc/mounts 2>/dev/null && return 0
+
+  sys_cache="$STATE_DIR/sys_patch"
+  mkdir -p "$sys_cache" 2>/dev/null
+  dst="$sys_cache/libandroid_runtime.so"
+  stamp_file="$sys_cache/libandroid_runtime.so.stamp"
+  cur_stamp="$(/system/bin/stat -c '%s_%Y' "$src" 2>/dev/null)"
+  old_stamp="$(cat "$stamp_file" 2>/dev/null)"
+
+  if [ ! -f "$dst" ] || [ -z "$cur_stamp" ] || [ "$cur_stamp" != "$old_stamp" ]; then
+    got="$(read_hex4 "$src" 2536772)"
+    [ "$got" = "88224239" ] || return 0
+    tmp="${dst}.tmp"
+    cp "$src" "$tmp" 2>/dev/null || return 0
+    /system/bin/printf '\332\377\377\027' | /system/bin/dd of="$tmp" bs=1 seek=2536772 count=4 conv=notrunc 2>/dev/null
+    if [ "$(read_hex4 "$tmp" 2536772)" != "daffff17" ]; then
+      rm -f "$tmp"
+      return 0
+    fi
+    chmod 644 "$tmp"
+    chown 0:0 "$tmp" 2>/dev/null || true
+    chcon u:object_r:system_lib_file:s0 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$dst"
+    printf '%s\n' "$cur_stamp" > "$stamp_file"
+  fi
+
+  chmod 644 "$dst" 2>/dev/null || true
+  chcon u:object_r:system_lib_file:s0 "$dst" 2>/dev/null || true
+  mount -o bind,ro "$dst" "$src" 2>/dev/null || mount --bind "$dst" "$src" 2>/dev/null || true
+}
+
+patch_libandroid_runtime
+
 exit 0
