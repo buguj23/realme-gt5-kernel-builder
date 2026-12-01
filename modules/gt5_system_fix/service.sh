@@ -64,4 +64,18 @@ if [ -n "$WP_UID" ]; then
     ip6tables -w 5 -I OUTPUT 1 -m owner --uid-owner "$WP_UID" ! -o tun+ -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
 fi
 
+# --- 4. Fix SHARP QNN v1.2.1 batch-compile toast IllegalFormatConversionException (%d vs String[]) ---
+if pm path com.sharp.qnn >/dev/null 2>&1; then
+  if ! cmd overlay list com.sharp.qnn 2>/dev/null | grep -q '\[x\] com.android.shell:gt5_sharp_qnn_fmt_zh'; then
+    cmd overlay fabricate --target com.sharp.qnn --name gt5_sharp_qnn_fmt \
+      com.sharp.qnn:string/models_compile_all_done 0x03 'Compilation done: %1$s success, %2$s failed' >/dev/null 2>&1 || true
+    cmd overlay fabricate --target com.sharp.qnn --name gt5_sharp_qnn_fmt_zh --config zh \
+      com.sharp.qnn:string/models_compile_all_done 0x03 '编译完成: %1$s 成功, %2$s 失败' >/dev/null 2>&1 || true
+    cmd overlay enable com.android.shell:gt5_sharp_qnn_fmt >/dev/null 2>&1 || true
+    cmd overlay enable com.android.shell:gt5_sharp_qnn_fmt_zh >/dev/null 2>&1 || true
+    cmd overlay set-priority com.android.shell:gt5_sharp_qnn_fmt highest >/dev/null 2>&1 || true
+    cmd overlay set-priority com.android.shell:gt5_sharp_qnn_fmt_zh highest >/dev/null 2>&1 || true
+  fi
+fi
+
 exit 0

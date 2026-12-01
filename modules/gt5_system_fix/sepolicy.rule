@@ -1,0 +1,6 @@
+# Allow third-party apps (e.g., QNN/SNPE/SHARP AI runtimes) to open Qualcomm
+# Hexagon DSP unsigned-PD FastRPC node (/dev/adsprpc-smd -> vendor_qdsp_device).
+# Stock RMX3820 vendor_sepolicy.cil already grants appdomain { ioctl read } on
+# vendor_qdsp_device and 0664 DAC permissions, but omitted { open getattr } and
+# excluded untrusted_app from vendor_hal_dspmanager_client.
+allow { untrusted_app untrusted_app_32 untrusted_app_30 untrusted_app_29 untrusted_app_27 untrusted_app_25 } vendor_qdsp_device chr_file { open getattr ioctl read }
