@@ -1,0 +1,169 @@
+diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
+index efebaa1..743b7ab 100644
+--- a/kernel/feature/selinux_hide.c
++++ b/kernel/feature/selinux_hide.c
+@@ -1007,7 +1007,10 @@ string_to_context_struct(struct policydb *pol, struct policydb *orig_pol,
+ 	oldc = *p;
+ 	*p++ = 0;
+ 
+-	typdatum = symtab_search(&pol->p_types, scontextp);
++	if (!strcmp(scontextp, "adbroot"))
++		typdatum = NULL;
++	else
++		typdatum = symtab_search(&pol->p_types, scontextp);
+ 	if (!typdatum || typdatum->attribute) {
+ 		live_valid = false;
+ 	} else {
+@@ -1186,6 +1189,8 @@ static int backup_string_to_context_struct(struct policydb *pol,
+ 	oldc = *p;
+ 	*p++ = 0;
+ 
++	if (!strcmp(scontextp, "adbroot"))
++		goto out;
+ 	typdatum = symtab_search(&pol->p_types, scontextp);
+ 	if (!typdatum || typdatum->attribute)
+ 		goto out;
+diff --git a/kernel/kasumi/core/kasumi_sop_shadow.c b/kernel/kasumi/core/kasumi_sop_shadow.c
+index bde065e..8c48b07 100644
+--- a/kernel/kasumi/core/kasumi_sop_shadow.c
++++ b/kernel/kasumi/core/kasumi_sop_shadow.c
+@@ -542,10 +542,12 @@ static KASUMI_NOCFI bool kasumi_sop_reader_targets_prepare(void)
+ 	if (!symbols.addresses[KASUMI_SOP_EVICT] &&
+ 	    !kasumi_sop_dispose_validate(&ops, &symbols))
+ 		return false;
+-	if (!allocator.address || allocator.ambiguous) {
+-		pr_err("kasumi: no unique VFS allocator target\n");
++	if (allocator.ambiguous) {
++		pr_err("kasumi: ambiguous VFS allocator target\n");
+ 		return false;
+ 	}
++	if (!allocator.address)
++		pr_info("kasumi: VFS alloc_inode inlined by Full-LTO; relying on upper VFS guards\n");
+ 	kasumi_sop_reader_targets[KASUMI_SOP_ALLOC_INODE].probe.addr =
+ 	    (void *)allocator.address;
+ 	return true;
+diff --git a/kernel/kasumi/hooks/kasumi_proc_seq.c b/kernel/kasumi/hooks/kasumi_proc_seq.c
+index 1195552..6f922dc 100644
+--- a/kernel/kasumi/hooks/kasumi_proc_seq.c
++++ b/kernel/kasumi/hooks/kasumi_proc_seq.c
+@@ -83,6 +83,7 @@ static bool kasumi_seq_stopping = true;
+ static bool kasumi_seq_ready;
+ static bool kasumi_seq_mount_ready;
+ static struct kprobe kasumi_seq_read_probe;
++static struct kprobe kasumi_seq_legacy_read_probe;
+ static struct kprobe kasumi_seq_seek_probe;
+ static struct kprobe kasumi_seq_release_probe;
+ static struct kprobe kasumi_map_release_probe;
+@@ -90,6 +91,7 @@ static struct kprobe kasumi_mount_release_probe;
+ static struct kprobe kasumi_single_release_probe;
+ static struct kprobe kasumi_mounts_poll_probe;
+ static bool kasumi_seq_read_registered;
++static bool kasumi_seq_legacy_read_registered;
+ static bool kasumi_seq_seek_registered;
+ static bool kasumi_seq_release_registered;
+ static bool kasumi_map_release_registered;
+@@ -97,6 +99,8 @@ static bool kasumi_mount_release_registered;
+ static bool kasumi_single_release_registered;
+ static bool kasumi_mounts_poll_registered;
+ static ssize_t (*kasumi_seq_read_original)(struct kiocb *, struct iov_iter *);
++static ssize_t (*kasumi_seq_legacy_read_original)(struct file *, char __user *,
++						  size_t, loff_t *);
+ static loff_t (*kasumi_seq_seek_original)(struct file *, loff_t, int);
+ static int (*kasumi_seq_release_original)(struct inode *, struct file *);
+ static int (*kasumi_map_release_original)(struct inode *, struct file *);
+@@ -661,6 +665,42 @@ done:
+ 	return ret;
+ }
+ 
++static KASUMI_NOCFI ssize_t kasumi_seq_legacy_read(struct file *file,
++						   char __user *buf,
++						   size_t size, loff_t *ppos)
++{
++	struct kasumi_seq_guard guard;
++	struct kasumi_seq_state *state;
++	ssize_t ret;
++	unsigned int attempt = 0;
++
++	kasumi_seq_guard_enter(&guard, &kasumi_seq_legacy_read_probe);
++	state = kasumi_seq_attach(file);
++	if (IS_ERR(state)) {
++		ret = PTR_ERR(state);
++		if (ret == -ESHUTDOWN)
++			ret = kasumi_seq_legacy_read_original(file, buf, size,
++							      ppos);
++		goto done;
++	}
++	mutex_lock(&state->operation_lock);
++	ret = kasumi_seq_begin(state, &attempt);
++	while (!ret) {
++		loff_t position = ppos ? *ppos : 0;
++
++		ret = kasumi_seq_legacy_read_original(file, buf, size, ppos);
++		if (ret != KASUMI_SEQ_RETRY || (ppos && *ppos != position))
++			break;
++		ret = kasumi_seq_retry(state, &attempt);
++	}
++	kasumi_seq_end(state);
++	mutex_unlock(&state->operation_lock);
++	kasumi_seq_state_put(state);
++done:
++	kasumi_seq_guard_leave(&guard);
++	return ret;
++}
++
+ static KASUMI_NOCFI loff_t kasumi_seq_seek(struct file *file, loff_t offset,
+ 					   int whence)
+ {
+@@ -829,10 +869,16 @@ static int kasumi_seq_pre(struct kprobe *probe, struct pt_regs *regs)
+ 		struct kiocb *iocb = (void *)regs->regs[0];
+ 		struct iov_iter *iter = (void *)regs->regs[1];
+ 
+-		if (!iov_iter_count(iter))
++		if (!iov_iter_count(iter) ||
++		    kasumi_seq_guarded(&kasumi_seq_legacy_read_probe))
+ 			return 0;
+ 		file = iocb->ki_filp;
+ 		target = (unsigned long)kasumi_seq_read;
++	} else if (probe == &kasumi_seq_legacy_read_probe) {
++		if (!regs->regs[2])
++			return 0;
++		file = (void *)regs->regs[0];
++		target = (unsigned long)kasumi_seq_legacy_read;
+ 	} else if (probe == &kasumi_seq_seek_probe) {
+ 		if (regs->regs[2] != SEEK_SET && regs->regs[2] != SEEK_CUR)
+ 			return 0;
+@@ -980,6 +1026,10 @@ KASUMI_NOCFI void kasumi_proc_seq_stop(void)
+ 		unregister_kprobe(&kasumi_seq_read_probe);
+ 		kasumi_seq_read_registered = false;
+ 	}
++	if (kasumi_seq_legacy_read_registered) {
++		unregister_kprobe(&kasumi_seq_legacy_read_probe);
++		kasumi_seq_legacy_read_registered = false;
++	}
+ 	if (kasumi_seq_seek_registered) {
+ 		unregister_kprobe(&kasumi_seq_seek_probe);
+ 		kasumi_seq_seek_registered = false;
+@@ -1022,6 +1072,8 @@ int kasumi_proc_seq_init(void)
+ #endif
+ 	kasumi_seq_read_original =
+ 	    (void *)kasumi_lookup_callable_quiet("seq_read_iter");
++	kasumi_seq_legacy_read_original =
++	    (void *)kasumi_lookup_callable_quiet("seq_read");
+ 	kasumi_seq_seek_original =
+ 	    (void *)kasumi_lookup_callable_quiet("seq_lseek");
+ 	kasumi_seq_release_original =
+@@ -1102,6 +1154,14 @@ int kasumi_proc_seq_init(void)
+ 	if (ret)
+ 		goto fail;
+ 	kasumi_seq_read_registered = true;
++	if (kasumi_seq_legacy_read_original) {
++		unsigned long legacy_addr =
++		    kasumi_lookup_name_quiet("seq_read");
++		if (legacy_addr &&
++		    !kasumi_seq_register(&kasumi_seq_legacy_read_probe,
++					 legacy_addr))
++			kasumi_seq_legacy_read_registered = true;
++	}
+ 	if (mount_supported) {
+ 		ret = kasumi_seq_register(
+ 		    &kasumi_single_release_probe,

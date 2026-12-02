@@ -1,0 +1,60 @@
+name: Build Custom YukiSU android13-5.15 LKM (GT5)
+
+on:
+  workflow_dispatch:
+    inputs:
+      yukisu_ref:
+        description: 'YukiSU commit or branch'
+        required: false
+        default: '52db64ad'
+        type: string
+  push:
+    paths:
+      - 'patches/yukisu-gt5-5.15-lkm.patch'
+      - '.github/workflows/build-yukisu-lkm-gt5.yml'
+
+jobs:
+  build-lkm:
+    name: Build android13-5.15_kernelsu_gt5.ko
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ylarod/ddk-min:android13-5.15-20260828
+      options: --privileged
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Clone YukiSU and apply GT5 patch
+        env:
+          YUKISU_REF: ${{ github.event.inputs.yukisu_ref || '52db64ad' }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          rm -rf /tmp/yukisu-src
+          git clone https://github.com/Rouyashiki/YukiSU.git /tmp/yukisu-src
+          cd /tmp/yukisu-src
+          git checkout "$YUKISU_REF"
+          git apply --check "$GITHUB_WORKSPACE/patches/yukisu-gt5-5.15-lkm.patch"
+          git apply "$GITHUB_WORKSPACE/patches/yukisu-gt5-5.15-lkm.patch"
+          git status --short
+
+      - name: Build android13-5.15_kernelsu_gt5.ko
+        run: |
+          set -euo pipefail
+          cd /tmp/yukisu-src/kernel
+          test -f include/uapi/supercall.h
+          make clean
+          make CONFIG_KSU=m CONFIG_KSU_SUPERKEY=y CC=clang
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp kernelsu.ko "$GITHUB_WORKSPACE/out/android13-5.15_kernelsu_gt5.ko"
+          llvm-strip -d "$GITHUB_WORKSPACE/out/android13-5.15_kernelsu_gt5.ko"
+          ls -lh "$GITHUB_WORKSPACE/out/android13-5.15_kernelsu_gt5.ko"
+          sha256sum "$GITHUB_WORKSPACE/out/android13-5.15_kernelsu_gt5.ko"
+
+      - name: Upload LKM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android13-5.15-lkm-gt5
+          path: out/android13-5.15_kernelsu_gt5.ko
+          retention-days: 14
