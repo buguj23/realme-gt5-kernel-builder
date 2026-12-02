@@ -1,6 +1,6 @@
 id=gt5_system_fix
 name=GT5 系统适配与图库/刘海屏/相机/壁纸全套修复 (RMX3820)
-version=v1.3.1
-versionCode=131
+version=v1.3.2
+versionCode=132
 author=GT5-InfinityX
-description=修复 Realme GT5 (RMX3820) Infinity-X GSI 八项底层缺陷：1) 替换官方签名 22635 居中打孔配置并启用 586,40:654,108 精确 68px 圆形挖孔与对称状态栏边距；2) 修复 services.jar 隐藏白名单，恢复默认图库(Glimpse)/默认相机(Aperture)/壁纸/页眉图片与 MediaProvider 完整链路；3) 字节校验热补丁修复高通/Oplus 相机 HAL 在 Android 16 Scudo 下的 ChiStream 双重释放与 EIS 未初始化指针崩溃；4) 无 VPN 时毫秒级熔断壁纸选择器海外 Backdrop 请求，消除 23 秒转圈（开 VPN 仍可用在线壁纸）；5) 开放 Hexagon DSP 无签名 PD 节点(/dev/adsprpc-smd) SELinux 权限并修复 SHARP QNN 批量编译提示格式符崩溃；6) 字节校验热补丁修复 app_zygote 隔离进程因继承 org.lineageos.platform-res.apk FD 导致的 JNI FatalError 崩溃并清理 Iconify 覆盖层 I/O 报错；7) 内置离线 3D 电影壁纸引擎(Gt5WallpaperEffects)，复用 MagicPortraitWallpapers 本地 TFLite 模型与 Filament 3D 渲染补齐动态壁纸「电影效果」；8) 启用 vold 应用数据隔离、挂载点卸载隐藏与 RMX3820 原生属性/指纹一致性对齐。
+description=修复 Realme GT5 (RMX3820) Infinity-X GSI 八项底层缺陷：1) 替换官方签名 22635 居中打孔配置并启用 586,40:654,108 精确 68px 圆形挖孔与对称状态栏边距；2) 修复 services.jar 隐藏白名单，恢复默认图库(Glimpse)/默认相机(Aperture)/壁纸/页眉图片与 MediaProvider 完整链路；3) 字节校验热补丁修复高通/Oplus 相机 HAL 在 Android 16 Scudo 下的 ChiStream 双重释放与 EIS 未初始化指针崩溃；4) 无 VPN 时毫秒级熔断壁纸选择器海外 Backdrop 请求，消除 23 秒转圈（开 VPN 仍可用在线壁纸）；5) 开放 Hexagon DSP 无签名 PD 节点(/dev/adsprpc-smd) SELinux 权限并修复 SHARP QNN 批量编译提示格式符崩溃；6) 字节校验热补丁修复 app_zygote 隔离进程 FD 继承崩溃与无属性残留 vold 应用数据隔离，自动注册 Kasumi maps_spoof 并清理 Iconify 覆盖层 I/O 报错；7) 内置离线 3D 电影壁纸引擎(Gt5WallpaperEffects)，复用 MagicPortraitWallpapers 本地 TFLite 模型与 Filament 3D 渲染补齐动态壁纸「电影效果」；8) 对齐 RMX3820 原生属性/指纹一致性并自动维护 Thanox tv_input 静默标记。

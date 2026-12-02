@@ -142,12 +142,12 @@ run_stage1() {
   local ksud
   ksud=$(check_ksud)
   echo "=== Layer 1: YukiSU + built-in Kasumi/Kagami + UTS View ==="
-  # Enable kernel-level stealth features (some like kasumi activate via kagami/on boot)
-  for feat in unshare_mnt selinux_hide kernel_umount hide_bootloader kasumi; do
-    run_root "$ksud feature set-save $feat 1 2>&1 || true"
-  done
-  # Configure Kagami + Kasumi zero-mount stealth backend (mountsource=overlay avoids KSU TLS residue on old-KMI fallback)
-  run_root "$ksud kagami config merge-json '{\"kasumi_enabled\":true,\"enable_stealth\":true,\"enable_mount_hide\":true,\"enable_overlay_xattr_hide\":true,\"enable_statfs_spoof\":true,\"enable_maps_spoof\":true,\"mountsource\":\"overlay\"}' 2>&1 || true"
+    # Enable kernel-level stealth features (Kasumi + kasumi_sucompat replace classic faccessat su_compat)
+    for feat in unshare_mnt selinux_hide kernel_umount hide_bootloader kasumi kasumi_sucompat; do
+      run_root "$ksud feature set-save $feat 1 2>&1 || true"
+    done
+    # Configure Kagami + Kasumi zero-mount stealth backend (mountsource=overlay fallback)
+  run_root "$ksud kagami config merge-json '{\"mount_backend\":\"kasumi\",\"kasumi_enabled\":true,\"enable_stealth\":true,\"enable_mount_hide\":true,\"enable_overlay_xattr_hide\":true,\"enable_statfs_spoof\":true,\"enable_maps_spoof\":true,\"enable_selinux_fix\":true,\"mountsource\":\"overlay\"}' 2>&1 || true"
   run_root "$ksud kagami kasumi enable 2>&1 || true"
   # Disable built-in YukiZygisk before installing standalone YukiZygisk (strict mutual exclusion!)
   run_root "$ksud feature set-save yukizygisk 0"
@@ -220,8 +220,10 @@ run_config() {
       content insert --uri content://lineagesettings/secure --bind name:s:button_backlight_timeout --bind value:s:0 2>/dev/null || true
     fi
 
-    # Enable Android vold App Data Isolation so FuseHide / FUSE hides other apps' /Android/data/<pkg>
-    setprop persist.sys.vold_app_data_isolation_enabled 1
+    # Disable Vector verbose logging to reduce system_server Binder timing jitter
+    if [ -x /data/adb/modules/zygisk_vector/cli ]; then
+      /data/adb/modules/zygisk_vector/cli config set verbose-log false >/dev/null 2>&1 || true
+    fi
 
     # Refresh Yukari service-filter targets for all installed user apps
     if [ -x /data/adb/modules/Yukari/action.sh ]; then
@@ -233,7 +235,9 @@ run_config() {
       /data/adb/modules/yukizygisk/bin/yzctl config set anonymous_memory true yukilinker true denylist_mode 1 || true
     fi
 
-    # Configure Kagami overlay mountsource to 'overlay' (avoids legacy KSU mount-token residue)
+    # Configure Kagami to use zero-mount Kasumi VFS backend with full stealth flags
+    # (fallback mountsource 'overlay' avoids legacy KSU mount-token residue if Kasumi is disabled)
+    $ksud kagami config merge-json '{\"mount_backend\":\"kasumi\",\"mountsource\":\"overlay\",\"enable_selinux_fix\":true,\"enable_mount_hide\":true,\"enable_maps_spoof\":true,\"enable_statfs_spoof\":true,\"enable_stealth\":true}' >/dev/null 2>&1 || true
     if [ -f /data/adb/ksu/kagami/config.json ]; then
       sed -i 's/\"mountsource\"[[:space:]]*:[[:space:]]*\"KSU\"/\"mountsource\": \"overlay\"/' /data/adb/ksu/kagami/config.json || true
     fi

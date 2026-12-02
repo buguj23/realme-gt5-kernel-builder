@@ -110,11 +110,20 @@ if [ -f "$WE_APK" ]; then
   esac
 fi
 
-# --- 7. Align mapped persist.sys.usb.config / sys.usb.config with bionic libc ("mtp") ---
+# --- 7. Align mapped persist.sys.usb.config / sys.usb.config & clear boot-only vold isolation prop ---
 # Infinity-X bionic custom_rom_hide returns "mtp" for persist.sys.usb.config & sys.usb.config;
 # align mapped /dev/__properties__ in-place (skip-svc, zero ADB disruption) so mapped area == libc.
+# Also delete boot-only in-memory persist.sys.vold_app_data_isolation_enabled once user 0 CE storage
+# is ready (vold/StorageManagerService/ProcessList already cached true; Zygote defaults to true).
+j=0
+while [ "$(getprop sys.user.0.ce_available)" != "true" ] && [ "$j" -lt 30 ]; do
+  sleep 1
+  j=$((j + 1))
+done
+
 RP="/data/adb/ksu/bin/resetprop"
 if [ -x "$RP" ]; then
+  NEED_COMPACT=0
   if [ "$("$RP" persist.sys.usb.config 2>/dev/null)" != "mtp" ]; then
     "$RP" -n persist.sys.usb.config mtp >/dev/null 2>&1 || true
     "$RP" -c -Z persist.sys.usb.config >/dev/null 2>&1 || true
@@ -122,6 +131,38 @@ if [ -x "$RP" ]; then
   if [ "$("$RP" sys.usb.config 2>/dev/null)" != "mtp" ]; then
     "$RP" -n sys.usb.config mtp >/dev/null 2>&1 || true
     "$RP" -c -Z sys.usb.config >/dev/null 2>&1 || true
+  fi
+  if [ -n "$("$RP" persist.sys.vold_app_data_isolation_enabled 2>/dev/null)" ]; then
+    "$RP" -n -d persist.sys.vold_app_data_isolation_enabled >/dev/null 2>&1 || true
+    NEED_COMPACT=1
+  fi
+  if [ "$NEED_COMPACT" = "1" ]; then
+    "$RP" -c >/dev/null 2>&1 || true
+  fi
+fi
+
+# --- 8. Register Kasumi maps_spoof rule for VFS-redirected libandroid_runtime.so ---
+# Keeps /proc/self/maps (path, dev, inode) 100% consistent with unprivileged stat(/system/lib64/libandroid_runtime.so).
+if [ -x /data/adb/ksud ] && /data/adb/ksud kagami kasumi list 2>/dev/null | grep -q 'libandroid_runtime\.so'; then
+  ZP="$(pidof zygote64 2>/dev/null | awk '{print $1}')"
+  MAP_LINE=""
+  [ -n "$ZP" ] && MAP_LINE="$(grep -m1 'gt5_system_fix/system/lib64/libandroid_runtime\.so' "/proc/${ZP}/maps" 2>/dev/null || true)"
+  if [ -n "$MAP_LINE" ]; then
+    T_DEV_HEX="$(printf '%s\n' "$MAP_LINE" | awk '{print $4}')"
+    T_INO="$(printf '%s\n' "$MAP_LINE" | awk '{print $5}')"
+    T_MAJ=$((0x${T_DEV_HEX%:*}))
+    T_MIN=$((0x${T_DEV_HEX#*:}))
+    T_DEV=$(( (T_MAJ << 20) | T_MIN ))
+
+    ORIG_STAT="$(cat "$STATE_DIR/libandroid_runtime.orig" 2>/dev/null || true)"
+    if [ -n "$ORIG_STAT" ]; then
+      S_STDEV="$(printf '%s\n' "$ORIG_STAT" | awk '{print $1}')"
+      S_INO="$(printf '%s\n' "$ORIG_STAT" | awk '{print $2}')"
+      S_MAJ=$(( (S_STDEV >> 8) & 4095 ))
+      S_MIN=$(( (S_STDEV & 255) | ((S_STDEV >> 12) & 1048320) ))
+      S_DEV=$(( (S_MAJ << 20) | S_MIN ))
+      /data/adb/ksud kagami kasumi maps add "$T_INO" "$T_DEV" "$S_INO" "$S_DEV" /system/lib64/libandroid_runtime.so >/dev/null 2>&1 || true
+    fi
   fi
 fi
 

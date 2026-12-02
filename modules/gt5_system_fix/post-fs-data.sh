@@ -102,15 +102,16 @@ patch_and_bind_so "/vendor/lib64/libchifeature2.so" "libchifeature2.so" 940476 "
 # 0x4b828 = 309288 (46420094), 0x4b83c = 309308 (41420094) -> nop (1f2003d5)
 patch_and_bind_so "/odm/lib64/camera/components/com.oplus.node.sstabrealt.so" "com.oplus.node.sstabrealt.so" 309288 "46420094" 309308 "41420094"
 
-# --- 3. Byte-verified app_zygote crash fix (/system/lib64/libandroid_runtime.so) ---
-# When app_zygote (uid >= 10000, e.g. com.android.chrome_zygote) forks an isolated child,
-# FileDescriptorInfo::ReopenOrDetach() calls open() on inherited zygote64 FD
-# /system/framework/org.lineageos.platform-res.apk; if blocked by bionic custom_rom_hide
-# (ENOENT), AOSP calls JNI FatalError and kills every app_zygote isolated process.
-# Patch 0x26b544 (2536772): ldrb w8, [x20, #0x88] (88224239) -> b 0x26b4ac (daffff17)
-# to fall back cleanly to FileDescriptorInfo::DetachSocket() (/dev/null) on open() failure.
-# Stage under $MODDIR/system/lib64 so Kagami mounts it as a read-only overlay (no /adb/
-# bind-mount root exposed in /proc/self/mountinfo, clean /system/lib64 path in /proc/self/maps).
+# --- 3. Byte-verified libandroid_runtime.so patches (app_zygote FD detach + boot-clean vold isolation) ---
+# (a) 0x26b544 (2536772): ldrb w8, [x20, #0x88] (88224239) -> b 0x26b4ac (daffff17)
+#     When app_zygote (uid >= 10000, e.g. com.android.chrome_zygote) forks an isolated child,
+#     FileDescriptorInfo::ReopenOrDetach() opens inherited /system/framework/org.lineageos.platform-res.apk;
+#     if hidden by bionic custom_rom_hide (ENOENT), AOSP calls JNI FatalError. Branch to DetachSocket() (/dev/null).
+# (b) 0x25cb9c (2476956): mov w1, wzr (e1031f2a) -> mov w1, #1 (21008052)
+#     Changes Zygote SpecializeCommon GetBoolProperty("persist.sys.vold_app_data_isolation_enabled", false)
+#     default to true so per-app /Android/data tmpfs isolation keeps working after service.sh clears the
+#     boot-only in-memory property (satisfying both FUSE isolation and property cleanliness).
+# Staged under $MODDIR/system/lib64 for Kagami Kasumi VFS (zero overlay/bind mount + maps_spoof in service.sh).
 patch_libandroid_runtime() {
   src="/system/lib64/libandroid_runtime.so"
   [ -f "$src" ] || return 0
@@ -118,15 +119,29 @@ patch_libandroid_runtime() {
   sys_dir="$MODDIR/system/lib64"
   dst="$sys_dir/libandroid_runtime.so"
   stamp_file="$STATE_DIR/libandroid_runtime.so.stamp"
-  cur_stamp="$(/system/bin/stat -c '%s_%Y' "$src" 2>/dev/null)"
+  orig_file="$STATE_DIR/libandroid_runtime.orig"
+  cur_stamp="v2_$(/system/bin/stat -c '%s_%Y' "$src" 2>/dev/null)"
   old_stamp="$(cat "$stamp_file" 2>/dev/null)"
 
+  got_fd="$(read_hex4 "$src" 2536772)"
+  got_vold="$(read_hex4 "$src" 2476956)"
+
+  # Capture true unredirected /system st_dev & st_ino before Kagami enables Kasumi VFS
+  if [ "$got_fd" = "88224239" ]; then
+    orig_stat="$(/system/bin/stat -c '%d %i' "$src" 2>/dev/null)"
+    orig_ino="$(printf '%s\n' "$orig_stat" | awk '{print $2}')"
+    if [ -n "$orig_ino" ] && [ "$orig_ino" -lt 3221225472 ] 2>/dev/null; then
+      printf '%s\n' "$orig_stat" > "$orig_file"
+    fi
+  fi
+
   if [ ! -f "$dst" ] || [ -z "$cur_stamp" ] || [ "$cur_stamp" != "$old_stamp" ]; then
-    got="$(read_hex4 "$src" 2536772)"
-    # Already patched (e.g. script re-run after overlay mounted): leave intact
-    [ "$got" = "daffff17" ] && return 0
-    if [ "$got" != "88224239" ]; then
-      # Newer ROM binary with different layout: remove any stale overlay copy
+    # Already fully patched (e.g. script re-run after Kasumi/overlay active): leave intact
+    if [ "$got_fd" = "daffff17" ] && [ "$got_vold" = "21008052" ]; then
+      return 0
+    fi
+    if [ "$got_fd" != "88224239" ] || [ "$got_vold" != "e1031f2a" ]; then
+      # Newer ROM binary with different layout: remove any stale copy
       rm -f "$dst" "$stamp_file" 2>/dev/null || true
       rmdir "$sys_dir" 2>/dev/null || true
       return 0
@@ -139,7 +154,8 @@ patch_libandroid_runtime() {
     tmp="${dst}.tmp"
     cp "$src" "$tmp" 2>/dev/null || return 0
     /system/bin/printf '\332\377\377\027' | /system/bin/dd of="$tmp" bs=1 seek=2536772 count=4 conv=notrunc 2>/dev/null
-    if [ "$(read_hex4 "$tmp" 2536772)" != "daffff17" ]; then
+    /system/bin/printf '\041\000\200\122' | /system/bin/dd of="$tmp" bs=1 seek=2476956 count=4 conv=notrunc 2>/dev/null
+    if [ "$(read_hex4 "$tmp" 2536772)" != "daffff17" ] || [ "$(read_hex4 "$tmp" 2476956)" != "21008052" ]; then
       rm -f "$tmp"
       return 0
     fi
@@ -162,16 +178,16 @@ patch_libandroid_runtime() {
 
 patch_libandroid_runtime
 
-# --- 4. Enable Android vold App Data Isolation (fixes FUSE /Android/data isolation) ---
+# --- 4. Align GSI generic/infinity build properties to RMX3820 before Zygote starts ---
 RP="/data/adb/ksu/bin/resetprop"
-if [ "$(getprop persist.sys.vold_app_data_isolation_enabled 2>/dev/null)" != "1" ]; then
-  setprop persist.sys.vold_app_data_isolation_enabled 1 2>/dev/null || true
-fi
-
-# --- 5. Align GSI generic/infinity build properties to RMX3820 before Zygote starts ---
 # Runs in post-fs-data before zygote64 initializes android.os.Build.* so Java Build constants,
 # native libc, and mapped /dev/__properties__ areas are 100% consistent (zero generic tokens).
 if [ -x "$RP" ]; then
+  # Enable boot-only in-memory vold app data isolation (not persisted on disk):
+  # vold EmulatedVolume, StorageManagerService, and ProcessList cache this once at boot;
+  # Zygote uses patched default=true (0x25cb9c), and service.sh deletes the property post-boot.
+  "$RP" -n persist.sys.vold_app_data_isolation_enabled 1 >/dev/null 2>&1 || true
+
   REL="$("$RP" ro.build.version.release 2>/dev/null)"
   BID="$("$RP" ro.build.id 2>/dev/null)"
   INC="$("$RP" ro.build.version.incremental 2>/dev/null)"
@@ -218,5 +234,17 @@ if [ -x "$RP" ]; then
   # Rebuild/compact modified property areas so layout, serials, and residual values stay clean
   "$RP" -c >/dev/null 2>&1 || true
 fi
+
+# --- 5. Keep Thanox off public tv_input binder service (uses built-in data/u/0/tv flag) ---
+# ThanoxServicePublisher checks data/u/0/tv and skips ServiceManager.addService("tv_input", IThanos)
+# while remaining 100% active through ClipboardService + AppWidgetService.
+for d in /data/system/thanos_*/data/u/0; do
+  if [ -d "$d" ] && [ ! -f "$d/tv" ]; then
+    touch "$d/tv" 2>/dev/null || true
+    chown 1000:1000 "$d/tv" 2>/dev/null || true
+    chmod 644 "$d/tv" 2>/dev/null || true
+    chcon u:object_r:system_data_file:s0 "$d/tv" 2>/dev/null || true
+  fi
+done
 
 exit 0
