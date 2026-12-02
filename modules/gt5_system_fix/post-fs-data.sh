@@ -33,15 +33,18 @@ if [ -f "$SRC_RRO" ] && [ -f "$DST_RRO" ]; then
   fi
 fi
 
-# --- 2. Byte-verified Camera HAL Scudo crash patches ---
+# --- 2. Byte-verified Camera HAL patches (Scudo crashes + GSI compatibility under RMX3820 props) ---
 read_hex4() {
   /system/bin/od -An -tx1 -N4 -j "$2" "$1" 2>/dev/null | tr -d ' \t\r\n'
 }
 
-patch_and_bind_so() {
+# patch_and_bind_so_raw <src> <cache_name> <patch_hex4> <patch_octal4> <off1> <exp1> [<off2> <exp2> ...]
+patch_and_bind_so_raw() {
   src="$1"
   name="$2"
-  shift 2
+  rep_hex="$3"
+  rep_oct="$4"
+  shift 4
   [ -f "$src" ] || return 0
   # Skip if already bind-mounted
   grep -q " $src " /proc/mounts 2>/dev/null && return 0
@@ -75,8 +78,8 @@ patch_and_bind_so() {
     i=1
     while [ "$i" -le "$n" ]; do
       eval off=\$$i
-      /system/bin/printf '\037\040\003\325' | /system/bin/dd of="$tmp" bs=1 seek="$off" count=4 conv=notrunc 2>/dev/null
-      if [ "$(read_hex4 "$tmp" "$off")" != "1f2003d5" ]; then
+      /system/bin/printf "$rep_oct" | /system/bin/dd of="$tmp" bs=1 seek="$off" count=4 conv=notrunc 2>/dev/null
+      if [ "$(read_hex4 "$tmp" "$off")" != "$rep_hex" ]; then
         rm -f "$tmp"
         return 0
       fi
@@ -96,11 +99,23 @@ patch_and_bind_so() {
   [ -x /data/adb/ksud ] && /data/adb/ksud umount add "$src" -f 2 >/dev/null 2>&1 || true
 }
 
+patch_and_bind_so() {
+  src="$1"
+  name="$2"
+  shift 2
+  patch_and_bind_so_raw "$src" "$name" "1f2003d5" '\037\040\003\325' "$@"
+}
+
 # 0xe59bc = 940476: bl 0x472858 <free@plt> (a7330e94) -> nop (1f2003d5)
 patch_and_bind_so "/vendor/lib64/hw/com.qti.chi.override.so" "com.qti.chi.override.so" 940476 "a7330e94"
 patch_and_bind_so "/vendor/lib64/libchifeature2.so" "libchifeature2.so" 940476 "a7330e94"
 # 0x4b828 = 309288 (46420094), 0x4b83c = 309308 (41420094) -> nop (1f2003d5)
 patch_and_bind_so "/odm/lib64/camera/components/com.oplus.node.sstabrealt.so" "com.oplus.node.sstabrealt.so" 309288 "46420094" 309308 "41420094"
+# Keep Oplus camera HAL GSI mode active after ro.product.* brand alignment to realme (prevents NULL OrmsClient crash):
+# ExtensionLayer::checkGSIbuildfirst() 0x57180 (356736) & CamX checkGSIbuildfirst 0x1abf324 (28046116):
+# cset w8, eq (e8179f1a) -> mov w8, #1 (28008052)
+patch_and_bind_so_raw "/odm/lib64/libextensionlayer.so" "libextensionlayer.so" "28008052" '\050\000\200\122' 356736 "e8179f1a"
+patch_and_bind_so_raw "/vendor/lib64/hw/camera.qcom.so" "camera.qcom.so" "28008052" '\050\000\200\122' 28046116 "e8179f1a"
 
 # --- 3. Byte-verified libandroid_runtime.so patches (app_zygote FD detach + boot-clean vold isolation) ---
 # (a) 0x26b544 (2536772): ldrb w8, [x20, #0x88] (88224239) -> b 0x26b4ac (daffff17)
