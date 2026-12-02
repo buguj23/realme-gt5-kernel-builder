@@ -90,50 +90,80 @@ exit 0
 EOF
 chmod 0644 "$ZN"
 
-# 3. Patch features/setup_info_shell.sh: detect YukiZygisk + show YukiSU/YukiZygisk status cards
+# 3. Patch features/setup_info_shell.sh: detect YukiZygisk + show YukiSU/Kasumi/YukiZygisk status cards
 SIS="$SPECTER_DIR_MOD/features/setup_info_shell.sh"
-if [ -f "$SIS" ] && ! grep -q 'yukizygisk' "$SIS"; then
+if [ -f "$SIS" ]; then
+  if ! grep -q 'yukizygisk' "$SIS"; then
+    awk '
+      /zygisk\) printf '\''%s'\'' "zygisksu" ;;/ {
+        print "    zygisk)"
+        print "      if [ -f \"$MODULES_BASE/yukizygisk/module.prop\" ] || [ -f \"${MODULES_BASE}_update/yukizygisk/module.prop\" ]; then"
+        print "        printf '\''%s'\'' \"yukizygisk\""
+        print "      else"
+        print "        printf '\''%s'\'' \"zygisksu\""
+        print "      fi"
+        print "      ;;"
+        next
+      }
+      /_emit_module "zygisk" "Zygisk Next" "\$_zn_version" "\$_rows"/ {
+        print "  _zn_dir=$(_module_dir_for zygisk 2>/dev/null || true)"
+        print "  _zn_title=$(_prop_value \"$_zn_dir/module.prop\" name 2>/dev/null || echo \"Zygisk Next\")"
+        print "  if [ \"${_zn_dir##*/}\" = \"yukizygisk\" ] && [ -f /data/adb/yukizygisk/yzconfig.json ]; then"
+        print "    _yz_cfg=$(cat /data/adb/yukizygisk/yzconfig.json 2>/dev/null || true)"
+        print "    _yz_dl=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"denylist_mode\"[[:space:]]*:[[:space:]]*[0-9]*'\'' | grep -o '\''[0-9]*$'\'')"
+        print "    _yz_am=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"anonymous_memory\"[[:space:]]*:[[:space:]]*[a-z]*'\'' | sed '\''s/.*:[[:space:]]*//'\'')"
+        print "    _yz_yl=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"yukilinker\"[[:space:]]*:[[:space:]]*[a-z]*'\'' | sed '\''s/.*:[[:space:]]*//'\'')"
+        print "    _row \"Denylist mode\" \"$(_dash \"$_yz_dl\")\""
+        print "    _row \"Anonymous memory\" \"$(_dash \"$_yz_am\")\""
+        print "    _row \"YukiLinker\" \"$(_dash \"$_yz_yl\")\""
+        print "    unset _yz_cfg _yz_dl _yz_am _yz_yl"
+        print "  fi"
+        print "  _emit_module \"zygisk\" \"$_zn_title\" \"$_zn_version\" \"$_rows\""
+        print "  if [ \"$ROOT_TYPE\" = \"YukiSU\" ]; then"
+        print "    _rows=\"\""
+        print "    _emit_module \"yukisu\" \"YukiSU Runtime\" \"1.9.0\" \"$_rows\""
+        print "  fi"
+        print "  unset _zn_dir _zn_title"
+        next
+      }
+      { print }
+    ' "$SIS" > "${SIS}.tmp" && mv -f "${SIS}.tmp" "$SIS"
+    chmod 0644 "$SIS"
+  fi
+  # Always refresh the YukiSU Runtime card block so Kasumi & boot-clean AppDataIsolation stay accurate
   awk '
-    /zygisk\) printf '\''%s'\'' "zygisksu" ;;/ {
-      print "    zygisk)"
-      print "      if [ -f \"$MODULES_BASE/yukizygisk/module.prop\" ] || [ -f \"${MODULES_BASE}_update/yukizygisk/module.prop\" ]; then"
-      print "        printf '\''%s'\'' \"yukizygisk\""
-      print "      else"
-      print "        printf '\''%s'\'' \"zygisksu\""
-      print "      fi"
-      print "      ;;"
-      next
-    }
-    /_emit_module "zygisk" "Zygisk Next" "\$_zn_version" "\$_rows"/ {
-      print "  _zn_dir=$(_module_dir_for zygisk 2>/dev/null || true)"
-      print "  _zn_title=$(_prop_value \"$_zn_dir/module.prop\" name 2>/dev/null || echo \"Zygisk Next\")"
-      print "  if [ \"${_zn_dir##*/}\" = \"yukizygisk\" ] && [ -f /data/adb/yukizygisk/yzconfig.json ]; then"
-      print "    _yz_cfg=$(cat /data/adb/yukizygisk/yzconfig.json 2>/dev/null || true)"
-      print "    _yz_dl=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"denylist_mode\"[[:space:]]*:[[:space:]]*[0-9]*'\'' | grep -o '\''[0-9]*$'\'')"
-      print "    _yz_am=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"anonymous_memory\"[[:space:]]*:[[:space:]]*[a-z]*'\'' | sed '\''s/.*:[[:space:]]*//'\'')"
-      print "    _yz_yl=$(printf '\''%s'\'' \"$_yz_cfg\" | grep -o '\''\"yukilinker\"[[:space:]]*:[[:space:]]*[a-z]*'\'' | sed '\''s/.*:[[:space:]]*//'\'')"
-      print "    _row \"Denylist mode\" \"$(_dash \"$_yz_dl\")\""
-      print "    _row \"Anonymous memory\" \"$(_dash \"$_yz_am\")\""
-      print "    _row \"YukiLinker\" \"$(_dash \"$_yz_yl\")\""
-      print "    unset _yz_cfg _yz_dl _yz_am _yz_yl"
-      print "  fi"
-      print "  _emit_module \"zygisk\" \"$_zn_title\" \"$_zn_version\" \"$_rows\""
+    /^[[:space:]]*if \[ "\$ROOT_TYPE" = "YukiSU" \]; then$/ {
       print "  if [ \"$ROOT_TYPE\" = \"YukiSU\" ]; then"
       print "    _rows=\"\""
+      print "    _yk_ks=$(grep -m1 '\''^kasumi='\'' /data/adb/ksu/.ksurc 2>/dev/null | cut -d= -f2)"
+      print "    _yk_sc=$(grep -m1 '\''^kasumi_sucompat='\'' /data/adb/ksu/.ksurc 2>/dev/null | cut -d= -f2)"
       print "    _yk_um=$(grep -m1 '\''^kernel_umount='\'' /data/adb/ksu/.ksurc 2>/dev/null | cut -d= -f2)"
       print "    _yk_un=$(grep -m1 '\''^unshare_mnt='\'' /data/adb/ksu/.ksurc 2>/dev/null | cut -d= -f2)"
       print "    _yk_sh=$(grep -m1 '\''^selinux_hide='\'' /data/adb/ksu/.ksurc 2>/dev/null | cut -d= -f2)"
-      print "    _yk_ms=$(sed -n '\''s/.*\"mountsource\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'\'' /data/adb/ksu/kagami/config.json 2>/dev/null | head -1)"
+      print "    _yk_mb=$(sed -n '\''s/.*\"mount_backend\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'\'' /data/adb/ksu/kagami/config.json 2>/dev/null | head -1)"
       print "    _yk_vd=$(getprop persist.sys.vold_app_data_isolation_enabled 2>/dev/null || true)"
+      print "    if [ \"$_yk_vd\" = \"1\" ] || [ \"$_yk_vd\" = \"true\" ]; then"
+      print "      _yk_vd_lbl=\"ON\""
+      print "    elif [ \"$(/system/bin/od -An -tx1 -N4 -j 2476956 /system/lib64/libandroid_runtime.so 2>/dev/null | tr -d '\'' \\t\\r\\n'\'')\" = \"21008052\" ]; then"
+      print "      _yk_vd_lbl=\"ON (boot-clean)\""
+      print "    else"
+      print "      _yk_vd_lbl=\"OFF\""
+      print "    fi"
+      print "    _row \"Kasumi VFS\" \"$(_onoff \"$_yk_ks\")\""
+      print "    _row \"Kasumi sucompat\" \"$(_onoff \"$_yk_sc\")\""
+      print "    _row \"Kagami backend\" \"$(_dash \"$_yk_mb\")\""
       print "    _row \"kernel_umount\" \"$(_onoff \"$_yk_um\")\""
       print "    _row \"unshare_mnt\" \"$(_onoff \"$_yk_un\")\""
       print "    _row \"selinux_hide\" \"$(_onoff \"$_yk_sh\")\""
-      print "    _row \"Kagami source\" \"$(_dash \"$_yk_ms\")\""
-      print "    _row \"AppDataIsolation\" \"$(_onoff \"$_yk_vd\")\""
+      print "    _row \"AppDataIsolation\" \"$_yk_vd_lbl\""
       print "    _emit_module \"yukisu\" \"YukiSU Runtime\" \"$(/data/adb/ksud -V 2>/dev/null | awk '\''{print $3}'\'' || echo 1.9.0)\" \"$_rows\""
-      print "    unset _yk_um _yk_un _yk_sh _yk_ms _yk_vd"
+      print "    unset _yk_ks _yk_sc _yk_um _yk_un _yk_sh _yk_mb _yk_vd _yk_vd_lbl"
       print "  fi"
-      print "  unset _zn_dir _zn_title"
+      skip = 1
+      next
+    }
+    skip {
+      if (/^[[:space:]]*fi$/) skip = 0
       next
     }
     { print }

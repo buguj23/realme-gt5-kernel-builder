@@ -15,6 +15,19 @@ MIGRATE_MARK="$STATE_DIR/.migrated_v1"
 MIGRATE_V11="$STATE_DIR/.migrated_v110"
 CUTOUT_SPEC="M 0,40 a 34,34 0 1 0 0,68 a 34,34 0 1 0 0,-68 Z"
 
+# --- 0. Early sync of FuseHide lsp_scope_enabled (runs after post-fs-data, before MediaProvider) ---
+# Infinity-X GSI omits /system/bin/sqlite3 so zygisk_fusehide/post-fs-data.sh cannot detect Vector's
+# MediaProvider scope on its own; mirror the flag here when Vector DB has FuseHide scoped to MediaProvider.
+FH_MOD="/data/adb/modules/zygisk_fusehide"
+LSPD_DB="/data/adb/lspd/config/modules_config.db"
+if [ -d "$FH_MOD" ] && [ ! -f "$FH_MOD/disable" ] && [ -f "$LSPD_DB" ] && [ ! -f "$FH_MOD/lsp_scope_enabled" ]; then
+  if grep -aq 'io\.github\.xiaotong6666\.fusehide' "$LSPD_DB" 2>/dev/null && \
+     grep -aqE 'com\.(android|google)\.providers\.media\.module' "$LSPD_DB" 2>/dev/null; then
+    : > "$FH_MOD/lsp_scope_enabled" 2>/dev/null || true
+    chmod 600 "$FH_MOD/lsp_scope_enabled" 2>/dev/null || true
+  fi
+fi
+
 # Wait for boot completion
 i=0
 while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 60 ]; do

@@ -225,9 +225,31 @@ run_config() {
       /data/adb/modules/zygisk_vector/cli config set verbose-log false >/dev/null 2>&1 || true
     fi
 
-    # Refresh Yukari service-filter targets for all installed user apps
+    # Refresh Yukari service-filter targets for user apps while excluding root/Xposed managers
     if [ -x /data/adb/modules/Yukari/action.sh ]; then
       sh /data/adb/modules/Yukari/action.sh >/dev/null 2>&1 || true
+      YCFG=/data/adb/modules/Yukari/config.json
+      if [ -f \"\$YCFG\" ]; then
+        YEX='^(github\\.tornaco\\.android\\.thanos|org\\.xiyu\\.starx|top\\.hookvip\\.pro|org\\.rouyashiki\\.yukisu|org\\.frknkrc44\\.hma_oss|org\\.matrix\\.vector\\.manager|io\\.github\\.xiaotong6666\\.fusehide|com\\.rosan\\.installer\\.x\\.revived|com\\.gt5\\.halotile|com\\.gt5\\.charging|com\\.gt5\\.wallpapereffects)$'
+        YPKGS=\$(pm list packages -3 --user 0 2>/dev/null | sed -n 's/^package://p' | grep -Ev \"\$YEX\" | sort -u)
+        YCNT=\$(printf '%s\n' \"\$YPKGS\" | grep -c . || echo 0)
+        {
+          echo '{'
+          echo '  \"enabled\": true,'
+          echo '  \"targets\": ['
+          yi=0
+          for yp in \$YPKGS; do
+            yi=\$((yi + 1))
+            if [ \"\$yi\" -lt \"\$YCNT\" ]; then
+              printf '    \"%s\",\n' \"\$yp\"
+            else
+              printf '    \"%s\"\n' \"\$yp\"
+            fi
+          done
+          echo '  ]'
+          echo '}'
+        } > \"\${YCFG}.tmp\" && chmod 644 \"\${YCFG}.tmp\" && mv -f \"\${YCFG}.tmp\" \"\$YCFG\" || true
+      fi
     fi
 
     # Configure YukiZygisk v0.5.0+: anonymous memory + yukilinker + Skip & unmount on denylist
@@ -264,11 +286,34 @@ run_config() {
     printf 0 > \"\$CFG/toggle_pif_props.val\"
     printf 0 > \"\$CFG/toggle_adb_disabler.val\"
     printf 1 > \"\$CFG/toggle_action_hma.val\"
+    printf 1 > \"\$CFG/toggle_auto_hma.val\"
+    printf 1 > \"\$CFG/toggle_auto_target.val\"
+    # Exclude root/Xposed managers & GT5 helpers from HMA self-hiding and OMK scoop
+    cat > /data/adb/specter/blacklist.txt <<'BL'
+org.rouyashiki.yukisu
+org.frknkrc44.hma_oss
+org.matrix.vector.manager
+github.tornaco.android.thanos
+io.github.xiaotong6666.fusehide
+org.xiyu.starx
+top.hookvip.pro
+com.drdisagree.iconify
+com.rosan.installer.x.revived
+com.gt5.halotile
+com.gt5.charging
+com.gt5.wallpapereffects
+com.gt5.alsprobe
+BL
+    chmod 644 /data/adb/specter/blacklist.txt
+    touch /data/adb/specter/blacklist_enabled
     if [ -f /data/adb/modules/specter/features/keybox.sh ]; then
       sh /data/adb/modules/specter/features/keybox.sh || true
     fi
     if [ -f /data/adb/modules/specter/features/hma.sh ]; then
       sh /data/adb/modules/specter/features/hma.sh || true
+    fi
+    if [ -f /data/adb/modules/specter/features/auto_target.sh ]; then
+      sh /data/adb/modules/specter/features/auto_target.sh || true
     fi
   "
   # Adapt Specter scripts/WebUI for YukiSU + YukiZygisk
@@ -280,9 +325,12 @@ run_config() {
   fi
   run_root "
 
-    # Align OhMyKeymint device brand with vendor (realme RMX3820) when GSI ro.product.brand=generic
+    # Align OhMyKeymint device brand with vendor (realme RMX3820) and prevent debug log bloat
     if [ -f /data/misc/keystore/omk/config.toml ]; then
-      sed -i 's/^brand = \"generic\"/brand = \"realme\"/' /data/misc/keystore/omk/config.toml || true
+      sed -i 's/^brand = \"generic\"/brand = \"realme\"/; s/^log_level = \"debug\"/log_level = \"warn\"/' /data/misc/keystore/omk/config.toml || true
+    fi
+    if [ -f /data/misc/keystore/omk/injector.toml ]; then
+      sed -i 's/^log_level = \"info\"/log_level = \"warn\"/' /data/misc/keystore/omk/injector.toml || true
     fi
 
     # Install bundled manager APKs from HMA-OSS and Vector modules if not installed
