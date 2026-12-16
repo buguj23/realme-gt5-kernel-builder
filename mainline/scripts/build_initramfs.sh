@@ -2,12 +2,13 @@
 set -euo pipefail
 
 # Build two minimal arm64 BusyBox initramfs images:
-# 1) probe: timestamp marker + 25s auto-reboot to stock Android (first boot verification)
+# 1) probe: timestamp marker + 30s auto-reboot to stock Android (first boot verification)
 # 2) ncm:   read-only blockdev + USB NCM gadget (172.16.42.1) + telnetd + 180s watchdog reboot
 
-BUSYBOX_BIN="${1:?Usage: $0 <arm64-busybox-static> <out-dir>}"
+BUSYBOX_BIN="$(cd "$(dirname "${1:?Usage: $0 <arm64-busybox-static> <out-dir>}")" && pwd)/$(basename "$1")"
 OUT_DIR="${2:?Usage: $0 <arm64-busybox-static> <out-dir>}"
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 build_cpio() {
   local root_dir="$1"
