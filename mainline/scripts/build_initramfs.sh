@@ -67,6 +67,7 @@ EOF
 cat > "$NCM_ROOT/init" <<'EOF'
 #!/bin/sh
 export PATH=/bin:/sbin
+/bin/busybox --install -s /bin 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -90,10 +91,15 @@ done
 
 # Setup USB NCM gadget (wait up to 15s for UDC to finish async probe)
 UDC=""
-for i in $(seq 1 30); do
-  UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1 || true)
+for i in $(seq 1 15); do
+  for u in /sys/class/udc/*; do
+    if [ -e "$u" ]; then
+      UDC="${u##*/}"
+      break
+    fi
+  done
   [ -n "$UDC" ] && break
-  sleep 0.5
+  sleep 1
 done
 if [ -n "$UDC" ]; then
   G=/sys/kernel/config/usb_gadget/g1

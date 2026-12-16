@@ -567,6 +567,7 @@
 };
 
 &usb_1 {
+	/delete-property/ usb-role-switch;
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
 	phys = <&usb_1_hsphy>;
