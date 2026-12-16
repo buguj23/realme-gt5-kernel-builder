@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Inject missing __symbols__ required by Qualcomm ABL DTBO/hypervisor overlays
-into a compiled mainline DTB using a disabled placeholder container node.
+Replace __symbols__ in a compiled mainline DTB so that ALL symbols referenced
+by Qualcomm ABL's stock DTBO and hypervisor runtime overlays resolve strictly
+to disabled placeholder nodes inside /dtbo-placeholders (zero collision with
+real mainline nodes such as /soc@0, /reserved-memory, tlmm, or spmi_bus).
 """
 import argparse
 import re
@@ -69,21 +71,27 @@ def main():
         stderr=subprocess.DEVNULL,
     ).decode("utf-8", errors="ignore")
 
-    existing_syms = set()
-    m = re.search(r"__symbols__\s*\{(.*?)\};", dts, re.S)
-    if m:
-        existing_syms = set(re.findall(r"^\s*([A-Za-z0-9_,-]+)\s*=", m.group(1), re.M))
+    # Strip any existing __symbols__ and previous dtbo-placeholders blocks
+    dts = re.sub(r"\n\t__symbols__\s*\{.*?\n\t\};", "", dts, flags=re.S)
+    dts = re.sub(r"\n\tdtbo-placeholders\s*\{.*?\n\t\};", "", dts, flags=re.S)
 
-    missing = [s for s in REQUIRED_DTBO_SYMBOLS if s not in existing_syms]
-    print(f"Existing symbols: {len(existing_syms)}, injecting missing placeholders: {len(missing)}")
+    # Find highest existing phandle so placeholder phandles never collide
+    existing_phandles = [int(x, 16) for x in re.findall(r"phandle\s*=\s*<0x([0-9a-fA-F]+)>;", dts)]
+    next_ph = (max(existing_phandles) if existing_phandles else 0x1000) + 1
 
+    # Build isolated disabled container + explicit __symbols__ mapping
     lines = ["", "/ {", "\tdtbo-placeholders {", '\t\tstatus = "disabled";']
-    for idx, sym in enumerate(missing):
-        safe_label = re.sub(r"[^A-Za-z0-9_]", "_", sym)
-        lines.append(f"\t\t{safe_label}: ph_{idx} {{")
+    sym_lines = ["\t__symbols__ {"]
+    for idx, sym in enumerate(REQUIRED_DTBO_SYMBOLS):
+        ph_val = next_ph + idx
+        lines.append(f"\t\tph_{idx} {{")
         lines.append('\t\t\tstatus = "disabled";')
+        lines.append(f"\t\t\tphandle = <0x{ph_val:x}>;")
         lines.append("\t\t};")
+        sym_lines.append(f'\t\t{sym} = "/dtbo-placeholders/ph_{idx}";')
     lines.append("\t};")
+    sym_lines.append("\t};")
+    lines.extend(sym_lines)
     lines.append("};")
     lines.append("")
 
@@ -94,11 +102,24 @@ def main():
 
     try:
         subprocess.check_call(
-            ["dtc", "-@", "-I", "dts", "-O", "dtb", "-o", str(args.output_dtb), str(tmp_dts)],
+            ["dtc", "-I", "dts", "-O", "dtb", "-o", str(args.output_dtb), str(tmp_dts)],
             stderr=subprocess.DEVNULL,
         )
     finally:
         tmp_dts.unlink(missing_ok=True)
+
+    # Self-verify that every symbol resolves strictly inside /dtbo-placeholders/
+    verify_dts = subprocess.check_output(
+        ["dtc", "-I", "dtb", "-O", "dts", str(args.output_dtb)],
+        stderr=subprocess.DEVNULL,
+    ).decode("utf-8", errors="ignore")
+    m = re.search(r"__symbols__\s*\{(.*?)\};", verify_dts, re.S)
+    assert m, "Missing __symbols__ in output DTB!"
+    pairs = re.findall(r'^\s*([A-Za-z0-9_,-]+)\s*=\s*"([^"]+)";', m.group(1), re.M)
+    assert len(pairs) == len(REQUIRED_DTBO_SYMBOLS), f"Expected {len(REQUIRED_DTBO_SYMBOLS)} symbols, got {len(pairs)}"
+    leaks = [(k, v) for k, v in pairs if not v.startswith("/dtbo-placeholders/")]
+    assert not leaks, f"Symbols leaking to real nodes: {leaks}"
+    print(f"Verified: all {len(pairs)} __symbols__ isolated in /dtbo-placeholders/")
 
 
 if __name__ == "__main__":

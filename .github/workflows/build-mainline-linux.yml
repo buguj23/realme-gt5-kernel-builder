@@ -102,8 +102,8 @@ jobs:
             out/kbuild/.config mainline/configs/rmx3820-ram.fragment
           make -C linux-src O="$PWD/out/kbuild" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           make -C linux-src O="$PWD/out/kbuild" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CC="ccache clang" DTC_FLAGS="-@" -j"$(nproc)" \
-            Image.gz qcom/sm8550-realme-rmx3820.dtb
+            CC="ccache clang" -j"$(nproc)" \
+            Image Image.gz qcom/sm8550-realme-rmx3820.dtb
           ccache -s || true
 
       - name: Save ccache
@@ -123,10 +123,11 @@ jobs:
           bash mainline/scripts/build_initramfs.sh \
             out/arm64-busybox/bin/busybox out/initramfs
           bash mainline/scripts/package_ram_boot.sh \
-            out/kbuild/arch/arm64/boot/Image.gz \
+            out/kbuild/arch/arm64/boot/Image \
             out/artifacts/sm8550-realme-rmx3820.dtb \
             out/initramfs \
             out/artifacts
+          cp out/kbuild/arch/arm64/boot/Image out/artifacts/
           cp out/kbuild/arch/arm64/boot/Image.gz out/artifacts/
           cp out/kbuild/.config out/artifacts/config.final
           sha256sum out/artifacts/* > out/artifacts/SHA256SUMS.txt

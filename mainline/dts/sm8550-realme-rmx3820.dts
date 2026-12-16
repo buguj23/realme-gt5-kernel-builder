@@ -558,20 +558,12 @@
 	vdd3-supply = <&vreg_l5b_3p1>;
 };
 
-&ufs_mem_hc {
-	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
-	vcc-supply = <&vreg_l17b_2p5>;
-	vcc-max-microamp = <1300000>;
-	vccq-supply = <&vreg_l1g_1p2>;
-	vccq-max-microamp = <1200000>;
-	vdd-hba-supply = <&vreg_l3g_1p2>;
-	status = "okay";
+&sleep_clk {
+	clock-frequency = <32000>;
 };
 
-&ufs_mem_phy {
-	vdda-phy-supply = <&vreg_l1d_0p88>;
-	vdda-pll-supply = <&vreg_l3e_1p2>;
-	status = "okay";
+&tlmm {
+	gpio-reserved-ranges = <32 8>;
 };
 
 &usb_1 {
@@ -585,4 +577,8 @@
 	vdda12-supply = <&vreg_l3e_1p2>;
 	phys = <&pm8550b_eusb2_repeater>;
 	status = "okay";
+};
+
+&xo_board {
+	clock-frequency = <76800000>;
 };
