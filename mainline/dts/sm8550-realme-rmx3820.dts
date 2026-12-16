@@ -569,6 +569,8 @@
 &usb_1 {
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
 	status = "okay";
 };
 

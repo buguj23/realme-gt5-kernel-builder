@@ -59,6 +59,7 @@ cat > "$NCM_ROOT/etc/udhcpd.conf" <<'EOF'
 start 172.16.42.2
 end 172.16.42.10
 interface usb0
+lease_file /tmp/udhcpd.leases
 option subnet 255.255.255.0
 option lease 3600
 EOF
@@ -87,8 +88,13 @@ done
   fi
 ) &
 
-# Setup USB NCM gadget
-UDC=$(ls /sys/class/udc | head -n 1)
+# Setup USB NCM gadget (wait up to 15s for UDC to finish async probe)
+UDC=""
+for i in $(seq 1 30); do
+  UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1 || true)
+  [ -n "$UDC" ] && break
+  sleep 0.5
+done
 if [ -n "$UDC" ]; then
   G=/sys/kernel/config/usb_gadget/g1
   mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0"
