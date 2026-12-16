@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build two minimal arm64 BusyBox initramfs images:
+# 1) probe: timestamp marker + 25s auto-reboot to stock Android (first boot verification)
+# 2) ncm:   read-only blockdev + USB NCM gadget (172.16.42.1) + telnetd + 180s watchdog reboot
+
+BUSYBOX_BIN="${1:?Usage: $0 <arm64-busybox-static> <out-dir>}"
+OUT_DIR="${2:?Usage: $0 <arm64-busybox-static> <out-dir>}"
+mkdir -p "$OUT_DIR"
+
+build_cpio() {
+  local root_dir="$1"
+  local out_cpio="$2"
+  (cd "$root_dir" && find . | cpio -o -H newc --quiet | gzip -9 > "$out_cpio")
+  echo "Built $out_cpio ($(du -h "$out_cpio" | awk '{print $1}'))"
+}
+
+# --- 1. Probe initramfs ---
+PROBE_ROOT="$(mktemp -d)"
+mkdir -p "$PROBE_ROOT"/{bin,dev,proc,sys,tmp}
+cp "$BUSYBOX_BIN" "$PROBE_ROOT/bin/busybox"
+chmod +x "$PROBE_ROOT/bin/busybox"
+for app in sh echo sleep reboot mount dmesg cat; do
+  ln -s busybox "$PROBE_ROOT/bin/$app"
+done
+
+cat > "$PROBE_ROOT/init" <<'EOF'
+#!/bin/sh
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+
+echo "=== RMX3820 MAINLINE PROBE ALIVE ===" > /dev/kmsg
+cat /proc/uptime > /dev/kmsg
+cat /proc/device-tree/compatible > /dev/kmsg 2>/dev/null || true
+
+# Wait 25s then reboot cleanly back to stock Android
+sleep 25
+echo "=== RMX3820 PROBE AUTO-REBOOT ===" > /dev/kmsg
+reboot -f
+EOF
+chmod +x "$PROBE_ROOT/init"
+build_cpio "$PROBE_ROOT" "$OUT_DIR/initramfs-probe.cpio.gz"
+rm -rf "$PROBE_ROOT"
+
+# --- 2. USB NCM initramfs ---
+NCM_ROOT="$(mktemp -d)"
+mkdir -p "$NCM_ROOT"/{bin,sbin,dev,proc,sys,run,tmp,etc,config}
+cp "$BUSYBOX_BIN" "$NCM_ROOT/bin/busybox"
+chmod +x "$NCM_ROOT/bin/busybox"
+for app in sh echo sleep reboot mount umount dmesg cat ls ip ifconfig udhcpd telnetd blockdev mkdir ln seq grep awk; do
+  ln -s busybox "$NCM_ROOT/bin/$app"
+done
+
+cat > "$NCM_ROOT/etc/udhcpd.conf" <<'EOF'
+start 172.16.42.2
+end 172.16.42.10
+interface usb0
+option subnet 255.255.255.0
+option lease 3600
+EOF
+
+cat > "$NCM_ROOT/init" <<'EOF'
+#!/bin/sh
+export PATH=/bin:/sbin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts /sys/kernel/config
+mount -t devpts devpts /dev/pts
+mount -t configfs none /sys/kernel/config
+
+# Safety first: set all internal UFS block devices read-only
+for blk in /dev/sd[a-z] /dev/sd[a-z][0-9]*; do
+  [ -b "$blk" ] && blockdev --setro "$blk" 2>/dev/null || true
+done
+
+# Auto-reboot watchdog (180s unless /run/keepalive exists)
+(
+  sleep 180
+  if [ ! -f /run/keepalive ]; then
+    echo "=== RMX3820 WATCHDOG TIMEOUT, REBOOTING ===" > /dev/kmsg
+    reboot -f
+  fi
+) &
+
+# Setup USB NCM gadget
+UDC=$(ls /sys/class/udc | head -n 1)
+if [ -n "$UDC" ]; then
+  G=/sys/kernel/config/usb_gadget/g1
+  mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0"
+  echo 0x1d6b > "$G/idVendor"
+  echo 0x0104 > "$G/idProduct"
+  echo "rmx3820-mainline" > "$G/strings/0x409/serialnumber"
+  echo "realme" > "$G/strings/0x409/manufacturer"
+  echo "RMX3820 Mainline" > "$G/strings/0x409/product"
+  echo "NCM" > "$G/configs/c.1/strings/0x409/configuration"
+  echo "02:00:00:00:00:01" > "$G/functions/ncm.usb0/dev_addr"
+  echo "02:00:00:00:00:02" > "$G/functions/ncm.usb0/host_addr"
+  ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/"
+  echo "$UDC" > "$G/UDC"
+
+  sleep 1
+  ip link set usb0 up 2>/dev/null || ifconfig usb0 172.16.42.1 up
+  ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
+  udhcpd /etc/udhcpd.conf &
+  telnetd -l /bin/sh &
+fi
+
+while true; do
+  sleep 60
+done
+EOF
+chmod +x "$NCM_ROOT/init"
+build_cpio "$NCM_ROOT" "$OUT_DIR/initramfs-ncm.cpio.gz"
+rm -rf "$NCM_ROOT"
