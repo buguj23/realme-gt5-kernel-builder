@@ -100,6 +100,16 @@
 			reg = <0x0 0xff800000 0x0 0x600000>;
 			no-map;
 		};
+
+		mainline_ramoops: ramoops@bffdc0000 {
+			compatible = "ramoops";
+			reg = <0x0b 0xffdc0000 0x0 0x240000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			record-size = <0x0>;
+			ftrace-size = <0x0>;
+			ecc-size = <0x0>;
+		};
 	};
 };
 
@@ -570,6 +580,7 @@
 	/delete-property/ usb-role-switch;
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
+	qcom,select-utmi-as-pipe-clk;
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
 	status = "okay";

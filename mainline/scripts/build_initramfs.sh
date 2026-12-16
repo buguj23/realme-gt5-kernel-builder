@@ -113,13 +113,23 @@ if [ -n "$UDC" ]; then
   echo "02:00:00:00:00:01" > "$G/functions/ncm.usb0/dev_addr"
   echo "02:00:00:00:00:02" > "$G/functions/ncm.usb0/host_addr"
   ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/"
-  echo "$UDC" > "$G/UDC"
+  echo "$UDC" > "$G/UDC" 2>/dev/kmsg || echo "=== FAILED TO WRITE UDC: $UDC ===" > /dev/kmsg
 
   sleep 1
   ip link set usb0 up 2>/dev/null || ifconfig usb0 172.16.42.1 up
   ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
   udhcpd /etc/udhcpd.conf &
   telnetd -l /bin/sh &
+else
+  echo "=== RMX3820 DIAG: NO UDC FOUND ===" > /dev/kmsg
+  mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+  echo "=== DEVICES_DEFERRED ===" > /dev/kmsg
+  cat /sys/kernel/debug/devices_deferred 2>/dev/null | head -n 60 > /dev/kmsg
+  echo "=== PLATFORM USB/PHY/SPMI ===" > /dev/kmsg
+  ls /sys/bus/platform/devices 2>/dev/null | grep -iE "usb|phy|spmi|rsc|gcc|tcsr" > /dev/kmsg
+  ls /sys/bus/platform/drivers/dwc3-qcom /sys/bus/platform/drivers/qcom-snps-eusb2-hsphy /sys/bus/platform/drivers/snps-eusb2-hsphy /sys/bus/platform/drivers/qcom-eusb2-repeater 2>&1 > /dev/kmsg
+  sleep 3
+  reboot -f
 fi
 
 while true; do
