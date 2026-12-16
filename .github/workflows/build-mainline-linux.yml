@@ -1,0 +1,132 @@
+name: Build Realme GT5 Mainline Linux (RAM Boot)
+
+on:
+  push:
+    branches:
+      - mainline-linux
+    paths:
+      - "mainline/**"
+      - ".github/workflows/build-mainline-linux.yml"
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        type: string
+        description: "Mainline Linux git repository"
+        required: true
+        default: "https://github.com/torvalds/linux.git"
+      kernel_ref:
+        type: string
+        description: "Kernel tag or branch (e.g. v6.18, master)"
+        required: true
+        default: "v6.18"
+      runner:
+        type: choice
+        description: "Target runner"
+        required: true
+        default: "ubuntu-latest"
+        options:
+          - ubuntu-latest
+          - self-hosted
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gt5-mainline-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: RMX3820 Mainline (${{ inputs.kernel_ref || 'v6.18' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    env:
+      KERNEL_REPO: ${{ inputs.kernel_repo || 'https://github.com/torvalds/linux.git' }}
+      KERNEL_REF: ${{ inputs.kernel_ref || 'v6.18' }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 4G
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-mainline-${{ env.KERNEL_REF }}-${{ hashFiles('mainline/configs/**') }}
+          restore-keys: |
+            ccache-mainline-${{ env.KERNEL_REF }}-
+            ccache-mainline-
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex ccache clang lld llvm make git cpio gzip zstd \
+            libelf-dev libssl-dev device-tree-compiler mkbootimg python3
+          mkdir -p out/arm64-busybox/bin
+          if command -v docker >/dev/null 2>&1; then
+            docker pull --platform linux/arm64 busybox:musl
+            cid=$(docker create --platform linux/arm64 busybox:musl)
+            docker cp "$cid:/bin/busybox" out/arm64-busybox/bin/busybox
+            docker rm "$cid"
+          else
+            sudo dpkg --add-architecture arm64 || true
+            sudo apt-get update || true
+            apt-get download busybox-static:arm64
+            dpkg-deb -x busybox-static_*_arm64.deb out/arm64-busybox
+            rm -f busybox-static_*_arm64.deb
+          fi
+          chmod +x out/arm64-busybox/bin/busybox
+          file out/arm64-busybox/bin/busybox
+
+      - name: Clone mainline Linux kernel
+        run: |
+          git clone --depth=1 --branch "$KERNEL_REF" "$KERNEL_REPO" linux-src
+
+      - name: Inject RMX3820 DTS and config fragment
+        run: |
+          cp mainline/dts/sm8550-realme-rmx3820.dts linux-src/arch/arm64/boot/dts/qcom/
+          if ! grep -q "sm8550-realme-rmx3820.dtb" linux-src/arch/arm64/boot/dts/qcom/Makefile; then
+            echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8550-realme-rmx3820.dtb' >> linux-src/arch/arm64/boot/dts/qcom/Makefile
+          fi
+
+      - name: Configure and build kernel + DTB
+        run: |
+          mkdir -p out/kbuild
+          ccache -z || true
+          make -C linux-src O="$PWD/out/kbuild" ARCH=arm64 LLVM=1 LLVM_IAS=1 defconfig
+          linux-src/scripts/kconfig/merge_config.sh -m -O "$PWD/out/kbuild" \
+            out/kbuild/.config mainline/configs/rmx3820-ram.fragment
+          make -C linux-src O="$PWD/out/kbuild" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          make -C linux-src O="$PWD/out/kbuild" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CC="ccache clang" DTC_FLAGS="-@" -j"$(nproc)" \
+            Image.gz qcom/sm8550-realme-rmx3820.dtb
+          ccache -s || true
+
+      - name: Inject DTBO symbols and package v2 RAM boot images
+        run: |
+          mkdir -p out/artifacts out/initramfs
+          python3 mainline/scripts/inject_dtbo_symbols.py \
+            out/kbuild/arch/arm64/boot/dts/qcom/sm8550-realme-rmx3820.dtb \
+            out/artifacts/sm8550-realme-rmx3820.dtb
+          chmod +x mainline/scripts/build_initramfs.sh mainline/scripts/package_ram_boot.sh
+          bash mainline/scripts/build_initramfs.sh \
+            out/arm64-busybox/bin/busybox out/initramfs
+          bash mainline/scripts/package_ram_boot.sh \
+            out/kbuild/arch/arm64/boot/Image.gz \
+            out/artifacts/sm8550-realme-rmx3820.dtb \
+            out/initramfs \
+            out/artifacts
+          cp out/kbuild/arch/arm64/boot/Image.gz out/artifacts/
+          cp out/kbuild/.config out/artifacts/config.final
+          sha256sum out/artifacts/* > out/artifacts/SHA256SUMS.txt
+
+      - name: Upload RAM boot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx3820-mainline-ram-images
+          path: out/artifacts/
+          if-no-files-found: error
