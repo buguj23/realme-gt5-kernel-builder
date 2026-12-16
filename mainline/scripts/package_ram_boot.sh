@@ -7,7 +7,7 @@ INITRAMFS_DIR="${3:?}"
 OUT_DIR="${4:?}"
 mkdir -p "$OUT_DIR"
 
-CMDLINE="earlycon panic=30 oops=panic softlockup_panic=1 hung_task_panic=1"
+CMDLINE="console=ttynull panic=30 oops=panic softlockup_panic=1 hung_task_panic=1"
 
 for variant in probe ncm; do
   mkbootimg \
