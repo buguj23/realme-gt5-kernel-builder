@@ -32,6 +32,83 @@
 		regulator-always-on;
 		regulator-boot-on;
 	};
+
+	reserved-memory {
+		/delete-node/ trust-ui-vm-region@f3600000;
+		/delete-node/ trust-ui-vm-dump-region@f80ee000;
+		/delete-node/ trust-ui-vm-qrt-region@f80ef000;
+		/delete-node/ trust-ui-vm-vblk0-ring-region@f80f8000;
+		/delete-node/ trust-ui-vm-vblk1-ring-region@f80fc000;
+		/delete-node/ trust-ui-vm-swiotlb-region@f8100000;
+		/delete-node/ oem-vm-region@f8400000;
+		/delete-node/ oem-vm-vblk0-ring-region@fcc00000;
+		/delete-node/ oem-vm-swiotlb-region@fcc04000;
+		/delete-node/ hyp-ext-tags-region@fce00000;
+		/delete-node/ hyp-ext-reserved-region@ff700000;
+
+		splash_region: splash-region@b8000000 {
+			reg = <0x0 0xb8000000 0x0 0x2b00000>;
+			no-map;
+		};
+
+		trust_ui_vm_mem: trust-ui-vm-region@f3800000 {
+			reg = <0x0 0xf3800000 0x0 0x40ee000>;
+			no-map;
+		};
+
+		trust_ui_vm_dump: trust-ui-vm-dump-region@f78ee000 {
+			reg = <0x0 0xf78ee000 0x0 0x1000>;
+			no-map;
+		};
+
+		trust_ui_vm_qrtr: trust-ui-vm-qrtr-region@f78ef000 {
+			reg = <0x0 0xf78ef000 0x0 0x9000>;
+			no-map;
+		};
+
+		trust_ui_vm_vblk0_ring: trust-ui-vm-vblk0-ring-region@f78f8000 {
+			reg = <0x0 0xf78f8000 0x0 0x4000>;
+			no-map;
+		};
+
+		trust_ui_vm_vblk1_ring: trust-ui-vm-vblk1-ring-region@f78fc000 {
+			reg = <0x0 0xf78fc000 0x0 0x4000>;
+			no-map;
+		};
+
+		trust_ui_vm_swiotlb: trust-ui-vm-swiotlb-region@f7900000 {
+			reg = <0x0 0xf7900000 0x0 0x100000>;
+			no-map;
+		};
+
+		oem_vm_vblk0_ring: oem-vm-vblk0-ring-region@f7afc000 {
+			reg = <0x0 0xf7afc000 0x0 0x4000>;
+			no-map;
+		};
+
+		oem_vm_swiotlb: oem-vm-swiotlb-region@f7b00000 {
+			reg = <0x0 0xf7b00000 0x0 0x100000>;
+			no-map;
+		};
+
+		oem_vm_mem: oem-vm-region@f7c00000 {
+			reg = <0x0 0xf7c00000 0x0 0x4800000>;
+			no-map;
+		};
+
+		llcc_lpi_mem: llcc-lpi-region@ff800000 {
+			reg = <0x0 0xff800000 0x0 0x600000>;
+			no-map;
+		};
+	};
+};
+
+&adspslpi_mem {
+	reg = <0x0 0x9ea00000 0x0 0x4880000>;
+};
+
+&hwfence_shbuf {
+	reg = <0x0 0xe6440000 0x0 0x2dd000>;
 };
 
 &apps_rsc {
