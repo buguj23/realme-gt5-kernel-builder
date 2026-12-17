@@ -25,6 +25,10 @@
 	qcom,msm-id = <0x207 0x20000>, <0x207 0x10000>;
 	qcom,board-id = <0x10008 0x00>;
 
+	aliases {
+		serial1 = &uart14;
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -44,6 +48,17 @@
 		regulator-boot-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&display_panel_avdd_default>;
+	};
+
+	ts_avdd: ts-avdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "ts_avdd_2p8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	gpio-keys {
@@ -266,6 +281,7 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
 		};
 
 		vreg_l5b_3p1: ldo5 {

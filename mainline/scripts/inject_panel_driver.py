@@ -53,3 +53,44 @@ if os.path.exists(fixup_src):
         with open(mk_path, "a") as f:
             f.write("\nobj-y += rmx3820-dt-fixup.o\n")
     print("Injected rmx3820-dt-fixup.c cleanly.")
+
+# Fix Linux v6.18.0 upstream NULL deref in a7xx_patch_pwrup_reglist() for Adreno 740 (ifpc_reglist == NULL)
+a6xx_path = os.path.join(LINUX_SRC, "drivers/gpu/drm/msm/adreno/a6xx_gpu.c")
+if os.path.exists(a6xx_path):
+    with open(a6xx_path, "r") as f:
+        src = f.read()
+    old = """\treglist = adreno_gpu->info->a6xx->ifpc_reglist;
+\tlock->ifpc_list_len = reglist->count;
+
+\t/*
+\t * For each entry in each of the lists, write the offset and the current
+\t * register value into the GPU buffer
+\t */
+\tfor (i = 0; i < reglist->count; i++) {
+\t\t*dest++ = reglist->regs[i];
+\t\t*dest++ = gpu_read(gpu, reglist->regs[i]);
+\t}"""
+    new = """\treglist = adreno_gpu->info->a6xx->ifpc_reglist;
+\tif (reglist) {
+\t\tlock->ifpc_list_len = reglist->count;
+
+\t\t/*
+\t\t * For each entry in each of the lists, write the offset and the current
+\t\t * register value into the GPU buffer
+\t\t */
+\t\tfor (i = 0; i < reglist->count; i++) {
+\t\t\t*dest++ = reglist->regs[i];
+\t\t\t*dest++ = gpu_read(gpu, reglist->regs[i]);
+\t\t}
+\t} else {
+\t\tlock->ifpc_list_len = 0;
+\t}"""
+    if old in src:
+        src = src.replace(old, new, 1)
+        with open(a6xx_path, "w") as f:
+            f.write(src)
+        print("Patched a6xx_gpu.c: guarded NULL ifpc_reglist on Adreno 740.")
+    elif "if (reglist) {" in src:
+        print("a6xx_gpu.c already patched.")
+    else:
+        raise RuntimeError("Could not locate ifpc_reglist block in a6xx_gpu.c")
