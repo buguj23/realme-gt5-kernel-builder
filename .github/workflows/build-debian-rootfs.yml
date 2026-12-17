@@ -49,7 +49,7 @@ jobs:
             --architectures=arm64 \
             --variant=minbase \
             --components="main,contrib,non-free,non-free-firmware" \
-            --include="systemd,systemd-sysv,dbus,udev,kmod,iproute2,iputils-ping,openssh-server,sudo,ca-certificates,curl,nano,less,procps,psmisc,usbutils,pciutils,i2c-tools,evtest,libdrm-tests,kmscube,mesa-utils,libgl1-mesa-dri,mesa-vulkan-drivers,weston,seatd,iw,wpasupplicant,bluez,alsa-utils,python3,locales" \
+            --include="systemd,systemd-sysv,dbus,udev,kmod,iproute2,iputils-ping,openssh-server,sudo,ca-certificates,curl,nano,less,procps,psmisc,usbutils,pciutils,i2c-tools,evtest,libdrm-tests,kmscube,mesa-utils,vulkan-tools,libgl1-mesa-dri,mesa-vulkan-drivers,weston,seatd,iw,wpasupplicant,network-manager,bluez,alsa-utils,python3,locales,fonts-dejavu-core" \
             --customize-hook='bash mainline/debian/customize_rootfs.sh "$1"' \
             "$SUITE" \
             out/debian/rootfs-dir \

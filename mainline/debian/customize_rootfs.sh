@@ -77,14 +77,70 @@ ExecStart=/usr/local/sbin/rmx3820-watchdog.sh
 WantedBy=multi-user.target
 EOF
 
-# Bring-up module blacklist: keep display/GPU/remoteproc manual-load via modprobe over SSH first
-mkdir -p "$ROOTFS/etc/modprobe.d"
-cat > "$ROOTFS/etc/modprobe.d/rmx3820-bringup.conf" <<'EOF'
-# Loaded manually over SSH during bring-up so USB NCM + SSH always come up first
-blacklist msm
-blacklist panel_tianma_nt37705
-blacklist qcom_q6v5_pas
-blacklist ath12k
+# Auto-load verified hardware modules cleanly on cold boot
+mkdir -p "$ROOTFS/etc/modules-load.d"
+cat > "$ROOTFS/etc/modules-load.d/rmx3820.conf" <<'EOF'
+panel_tianma_nt37705
+msm
+spi_geni_qcom
+synaptics_tcm_spi
+ath12k
+hci_uart
+qcom_pd_mapper
+qcom_q6v5_pas
+pmic_glink
+qcom_battmgr
+EOF
+
+# Configure WCN7850 Bluetooth public address cleanly on cold boot
+cat > "$ROOTFS/usr/local/sbin/rmx3820-bt-init.sh" <<'EOF'
+#!/bin/sh
+for i in $(seq 1 20); do
+  if [ -d /sys/class/bluetooth/hci0 ]; then
+    sleep 1
+    true | btmgmt --index 0 public-addr 02:85:50:38:20:01 >/dev/null 2>&1 || true
+    sleep 2
+    true | btmgmt --index 0 power on >/dev/null 2>&1 || true
+    exit 0
+  fi
+  sleep 1
+done
+EOF
+chmod +x "$ROOTFS/usr/local/sbin/rmx3820-bt-init.sh"
+
+cat > "$ROOTFS/etc/systemd/system/rmx3820-bt-init.service" <<'EOF'
+[Unit]
+Description=RMX3820 WCN7850 Bluetooth address initialization
+After=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rmx3820-bt-init.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Weston desktop configuration for 1240x2772@60Hz (3x HiDPI scale) + touch
+mkdir -p "$ROOTFS/etc/xdg/weston"
+cat > "$ROOTFS/etc/xdg/weston/weston.ini" <<'EOF'
+[core]
+idle-time=0
+
+[output]
+name=DSI-1
+scale=3
+
+[shell]
+locking=false
+panel-position=top
+EOF
+
+# Ensure NetworkManager does not interfere with USB NCM debug interface usb0
+mkdir -p "$ROOTFS/etc/NetworkManager/conf.d"
+cat > "$ROOTFS/etc/NetworkManager/conf.d/10-unmanaged-usb0.conf" <<'EOF'
+[keyfile]
+unmanaged-devices=interface-name:usb0
 EOF
 
 # Ensure firmware directory exists for local overlay injection
@@ -103,8 +159,11 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
   ssh-keygen -A
 
   systemctl enable systemd-networkd.service
+  systemctl enable NetworkManager.service || true
   systemctl enable ssh.service
   systemctl enable seatd.service || true
+  systemctl enable bluetooth.service || true
+  systemctl enable rmx3820-bt-init.service
   systemctl enable rmx3820-watchdog.service
   systemctl mask systemd-networkd-wait-online.service || true
   systemctl mask systemd-resolved.service || true

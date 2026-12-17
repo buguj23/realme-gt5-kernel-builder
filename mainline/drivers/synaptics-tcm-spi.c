@@ -372,16 +372,16 @@ static int syna_tcm_spi_probe(struct spi_device *spi)
 		 resp[0], resp[1], part_num, get_unaligned_le32(&resp[18]));
 
 	ret = tcm_spi_command(ts, TCM_CMD_GET_APP_INFO, NULL, 0, resp, &resp_len, sizeof(resp));
-	if (ret < 0 || resp_len < 40)
+	if (ret < 0 || resp_len < 38)
 		return dev_err_probe(dev, -ENODEV, "Failed to read TCM app info\n");
 
-	ts->max_x = get_unaligned_le16(&resp[34]);
-	ts->max_y = get_unaligned_le16(&resp[36]);
-	ts->max_objects = get_unaligned_le16(&resp[38]);
-	if (!ts->max_x)
+	ts->max_x = get_unaligned_le16(&resp[32]);
+	ts->max_y = get_unaligned_le16(&resp[34]);
+	ts->max_objects = get_unaligned_le16(&resp[36]);
+	if (ts->max_x < 100 || ts->max_y < 100) {
 		ts->max_x = 12399;
-	if (!ts->max_y)
 		ts->max_y = 27719;
+	}
 	if (!ts->max_objects || ts->max_objects > TCM_MAX_SLOTS)
 		ts->max_objects = TCM_MAX_SLOTS;
 
@@ -427,6 +427,12 @@ static int syna_tcm_spi_probe(struct spi_device *spi)
 	return 0;
 }
 
+static const struct spi_device_id syna_tcm_spi_id[] = {
+	{ "s3910-tcm-spi", 0 },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(spi, syna_tcm_spi_id);
+
 static const struct of_device_id syna_tcm_spi_of_match[] = {
 	{ .compatible = "syna,s3910-tcm-spi" },
 	{ /* sentinel */ }
@@ -438,6 +444,7 @@ static struct spi_driver syna_tcm_spi_driver = {
 		.name = "synaptics-tcm-spi",
 		.of_match_table = syna_tcm_spi_of_match,
 	},
+	.id_table = syna_tcm_spi_id,
 	.probe = syna_tcm_spi_probe,
 };
 module_spi_driver(syna_tcm_spi_driver);
