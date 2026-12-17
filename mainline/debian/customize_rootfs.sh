@@ -84,23 +84,40 @@ panel_tianma_nt37705
 msm
 spi_geni_qcom
 synaptics_tcm_spi
+i2c_qcom_geni
+i2c_dev
 ath12k
 hci_uart
 qcom_pd_mapper
 qcom_q6v5_pas
 pmic_glink
 qcom_battmgr
+q6prm
+q6prm_clocks
+snd_q6apm
+q6apm_dai
+q6apm_lpass_dais
+pinctrl_sm8550_lpass_lpi
+snd_soc_lpass_rx_macro
+snd_soc_lpass_tx_macro
+snd_soc_lpass_va_macro
+soundwire_qcom
+snd_soc_wcd938x_sdw
+snd_soc_wcd938x
+snd_soc_sc8280xp
 EOF
 
-# Configure WCN7850 Bluetooth public address cleanly on cold boot
+# Configure WCN7850 Bluetooth public address cleanly once firmware download completes
 cat > "$ROOTFS/usr/local/sbin/rmx3820-bt-init.sh" <<'EOF'
 #!/bin/sh
-for i in $(seq 1 20); do
-  if [ -d /sys/class/bluetooth/hci0 ]; then
-    sleep 1
+for i in $(seq 1 30); do
+  if hciconfig hci0 2>/dev/null | grep -q "00:00:00:00:5A:AD"; then
     true | btmgmt --index 0 public-addr 02:85:50:38:20:01 >/dev/null 2>&1 || true
-    sleep 2
+    sleep 3
     true | btmgmt --index 0 power on >/dev/null 2>&1 || true
+    exit 0
+  fi
+  if hciconfig hci0 2>/dev/null | grep -q "UP RUNNING"; then
     exit 0
   fi
   sleep 1
@@ -119,6 +136,58 @@ ExecStart=/usr/local/sbin/rmx3820-bt-init.sh
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+# Configure default ALSA AudioReach + WCD9385 RX/TX routes once card 0 registers
+cat > "$ROOTFS/usr/local/sbin/rmx3820-audio-init.sh" <<'EOF'
+#!/bin/sh
+for i in $(seq 1 30); do
+  if [ -d /proc/asound/card0 ]; then
+    amixer -c 0 cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 1 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="TX DEC0 MUX" "SWR_MIC" >/dev/null 2>&1 || true
+    amixer -c 0 cset name="TX SMIC MUX0" "SWR_MIC0" >/dev/null 2>&1 || true
+    amixer -c 0 cset name="TX_AIF1_CAP Mixer DEC0" 1 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="TX_DEC0 Volume" 84 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="ADC1_MIXER Switch" 1 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="ADC1 Volume" 12 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="MultiMedia3 Mixer TX_CODEC_DMA_TX_3" 1 >/dev/null 2>&1 || true
+    exit 0
+  fi
+  sleep 1
+done
+EOF
+chmod +x "$ROOTFS/usr/local/sbin/rmx3820-audio-init.sh"
+
+cat > "$ROOTFS/etc/systemd/system/rmx3820-audio-init.service" <<'EOF'
+[Unit]
+Description=RMX3820 AudioReach default mixer route initialization
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/rmx3820-audio-init.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Phosh / Phoc mobile shell configuration for 1240x2772@60Hz (3x HiDPI scale)
+mkdir -p "$ROOTFS/etc/phosh" "$ROOTFS/etc/systemd/system/phosh.service.d"
+cat > "$ROOTFS/etc/phosh/phoc.ini" <<'EOF'
+[core]
+xwayland = false
+
+[output:DSI-1]
+scale = 3
+EOF
+
+cat > "$ROOTFS/etc/systemd/system/phosh.service.d/10-rmx3820.conf" <<'EOF'
+[Unit]
+After=systemd-modules-load.service systemd-udevd.service NetworkManager.service upower.service
+
+[Service]
+User=debian
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 40); do [ -e /dev/dri/card0 ] && exit 0; sleep 0.5; done'
 EOF
 
 # Weston desktop configuration for 1240x2772@60Hz (3x HiDPI scale) + touch
@@ -164,6 +233,9 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
   systemctl enable seatd.service || true
   systemctl enable bluetooth.service || true
   systemctl enable rmx3820-bt-init.service
+  systemctl enable rmx3820-audio-init.service
+  systemctl enable upower.service || true
+  systemctl enable phosh.service || true
   systemctl enable rmx3820-watchdog.service
   systemctl mask systemd-networkd-wait-online.service || true
   systemctl mask systemd-resolved.service || true
