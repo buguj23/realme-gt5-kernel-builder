@@ -175,25 +175,25 @@ ExecStart=/usr/local/sbin/rmx3820-audio-init.sh
 WantedBy=multi-user.target
 EOF
 
-# ALSA UCM2 profile for RMX3820 (SM8550-QRD: WCD9385 output + internal analog mic)
-mkdir -p "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD" "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550"
-cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD/SM8550-QRD.conf" <<'EOF'
+# ALSA UCM2 profile for RMX3820 (dedicated board namespace: SM8550-RMX3820)
+mkdir -p "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/RMX3820" "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550"
+cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/RMX3820/SM8550-RMX3820.conf" <<'EOF'
 Syntax 4
 
 SectionUseCase."HiFi" {
-	File "/Qualcomm/sm8550/QRD/HiFi.conf"
+	File "/Qualcomm/sm8550/RMX3820/HiFi.conf"
 	Comment "HiFi quality Music."
 }
 
 BootSequence [
 	cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
-	cset "name='Left Speaker Playback Volume' 8"
-	cset "name='Right Speaker Playback Volume' 8"
+	cset "name='Left Speaker Playback Volume' 6"
+	cset "name='Right Speaker Playback Volume' 6"
 	cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
 ]
 EOF
 
-cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD/HiFi.conf" <<'EOF'
+cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/RMX3820/HiFi.conf" <<'EOF'
 SectionVerb {
 	EnableSequence [
 		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
@@ -209,8 +209,8 @@ SectionDevice."Speaker" {
 
 	EnableSequence [
 		cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
-		cset "name='Left Speaker Playback Volume' 8"
-		cset "name='Right Speaker Playback Volume' 8"
+		cset "name='Left Speaker Playback Volume' 6"
+		cset "name='Right Speaker Playback Volume' 6"
 	]
 
 	DisableSequence [
@@ -271,7 +271,55 @@ SectionDevice."Mic1" {
 	}
 }
 EOF
-ln -sf ../../Qualcomm/sm8550/QRD/SM8550-QRD.conf "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550/SM8550-QRD.conf"
+ln -sf ../../Qualcomm/sm8550/RMX3820/SM8550-RMX3820.conf "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550/SM8550-RMX3820.conf"
+
+# PipeWire open-source micro-speaker protection filter chain (250 Hz 4th-order HPF + headroom cap)
+mkdir -p "$ROOTFS/etc/pipewire/pipewire.conf.d"
+cat > "$ROOTFS/etc/pipewire/pipewire.conf.d/50-rmx3820-speaker-protect.conf" <<'EOF'
+context.modules = [
+    {   name = libpipewire-module-filter-chain
+        args = {
+            node.description = "Built-in Stereo Speakers (Protected)"
+            media.name       = "Built-in Stereo Speakers (Protected)"
+            filter.graph = {
+                nodes = [
+                    { type = builtin name = hpf_l1 label = bq_highpass control = { "Freq" = 250.0 "Q" = 0.5412 } }
+                    { type = builtin name = hpf_l2 label = bq_highpass control = { "Freq" = 250.0 "Q" = 1.3066 } }
+                    { type = builtin name = hs_l   label = bq_highshelf control = { "Freq" = 6000.0 "Q" = 0.707 "Gain" = -2.0 } }
+                    { type = builtin name = gain_l label = linear control = { "Mult" = 0.707 "Add" = 0.0 } }
+                    { type = builtin name = hpf_r1 label = bq_highpass control = { "Freq" = 250.0 "Q" = 0.5412 } }
+                    { type = builtin name = hpf_r2 label = bq_highpass control = { "Freq" = 250.0 "Q" = 1.3066 } }
+                    { type = builtin name = hs_r   label = bq_highshelf control = { "Freq" = 6000.0 "Q" = 0.707 "Gain" = -2.0 } }
+                    { type = builtin name = gain_r label = linear control = { "Mult" = 0.707 "Add" = 0.0 } }
+                ]
+                links = [
+                    { output = "hpf_l1:Out" input = "hpf_l2:In" }
+                    { output = "hpf_l2:Out" input = "hs_l:In" }
+                    { output = "hs_l:Out"   input = "gain_l:In" }
+                    { output = "hpf_r1:Out" input = "hpf_r2:In" }
+                    { output = "hpf_r2:Out" input = "hs_r:In" }
+                    { output = "hs_r:Out"   input = "gain_r:In" }
+                ]
+                inputs  = [ "hpf_l1:In" "hpf_r1:In" ]
+                outputs = [ "gain_l:Out" "gain_r:Out" ]
+            }
+            audio.channels = 2
+            audio.position = [ FL FR ]
+            capture.props = {
+                node.name        = "rmx3820_protected_speakers"
+                media.class      = Audio/Sink
+                priority.session = 1500
+                priority.driver  = 1500
+            }
+            playback.props = {
+                node.name     = "rmx3820_protected_speakers.out"
+                node.passive  = true
+                target.object = "alsa_output.platform-sound.HiFi__Speaker__sink"
+            }
+        }
+    }
+]
+EOF
 
 # Let Phosh handle the power key (screen sleep/wake) instead of systemd-logind powering off
 mkdir -p "$ROOTFS/etc/systemd/logind.conf.d"

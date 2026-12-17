@@ -34,9 +34,11 @@ STREAM_SG_PCM_ADD(audioreach/subgraph-stream-vol-playback.m4, FRONTEND_DAI_MULTI
 	0x0000400b, 0x0000400b, 0x000060A0, `110000')
 
 dnl Secondary MI2S Playback (Dual NXP TFA9873 stereo speakers on RMX3820)
+dnl Verified from stock /odm/etc/acdbdata/acdb_cal.acdb (iid 0x41d3, PARAM_ID_I2S_INTF_CFG):
+dnl lpaif_type=0 (LPAIF), intf_idx=1 (SECONDARY), sd_line_idx=2 (SD_LINE_IDX_I2S_SD1), ws_src=1
 DEVICE_SG_ADD(audioreach/subgraph-device-i2s-playback.m4, `Secondary', SECONDARY_MI2S_RX,
 	`S16_LE', 48000, 48000, 2, 2,
-	LPAIF_INTF_TYPE_LPAIF, I2S_INTF_TYPE_SECONDARY, SD_LINE_IDX_I2S_SD0, DATA_FORMAT_FIXED_POINT,
+	LPAIF_INTF_TYPE_LPAIF, I2S_INTF_TYPE_SECONDARY, SD_LINE_IDX_I2S_SD1, DATA_FORMAT_FIXED_POINT,
 	0x00004006, 0x00004006, 0x00006060, `SECONDARY_MI2S_RX')
 dnl WCDRX Playback
 DEVICE_SG_ADD(audioreach/subgraph-device-codec-dma-playback.m4, `RX_CODEC_DMA_RX_0', RX_CODEC_DMA_RX_0,

@@ -1,0 +1,42 @@
+From 217b63631c172743e4f14ab511c44781fe06fac9 Mon Sep 17 00:00:00 2001
+From: RMX3820 Mainline Port <buguj23@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:34:41 +0800
+Subject: [PATCH] Input: touchscreen: add Kconfig and Makefile entries for
+ Synaptics S3910 TCM SPI
+
+Wire the Synaptics S3910 TouchComm v1 SPI touchscreen driver into Kbuild.
+
+Signed-off-by: buguj23 <buguj23@users.noreply.github.com>
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ drivers/input/touchscreen/Kconfig  | 7 +++++++
+ drivers/input/touchscreen/Makefile | 1 +
+ 2 files changed, 8 insertions(+)
+ create mode 100644 drivers/input/touchscreen/Makefile
+
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+index 7d5b72e..0731361 100644
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -1424,4 +1424,11 @@ config TOUCHSCREEN_HIMAX_HX83112B
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called himax_hx83112b.
+ 
++
++config TOUCHSCREEN_SYNAPTICS_TCM_SPI
++	tristate "Synaptics S3910 TouchComm v1 SPI touchscreen"
++	depends on SPI_MASTER
++	help
++	  Synaptics S3910 TouchComm v1 SPI touchscreen driver (realme GT5).
++
+ endif
+diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
+new file mode 100644
+index 0000000..0f873b7
+--- /dev/null
++++ b/drivers/input/touchscreen/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_SPI) += synaptics-tcm-spi.o
+-- 
+2.56.1
+

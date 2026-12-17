@@ -1,0 +1,47 @@
+From d95328ce370e30b56868057aff70fd8b69d92a98 Mon Sep 17 00:00:00 2001
+From: RMX3820 Mainline Port <buguj23@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:34:41 +0800
+Subject: [PATCH] drm/panel: add Kconfig and Makefile entries for Tianma
+ NT37705
+
+Wire the Tianma NT37705 DSC command-mode AMOLED panel driver into Kbuild.
+
+Signed-off-by: buguj23 <buguj23@users.noreply.github.com>
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/Kconfig  | 11 +++++++++++
+ drivers/gpu/drm/panel/Makefile |  1 +
+ 2 files changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 407c5f6..2a4653e 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1156,4 +1156,15 @@ config DRM_PANEL_XINPENG_XPP055C272
+ 	  Say Y here if you want to enable support for the Xinpeng
+ 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
+ 	  system interfaces.
++
++config DRM_PANEL_TIANMA_NT37705
++	tristate "Tianma NT37705 1240x2772 DSC CMD AMOLED DSI panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	select DRM_DISPLAY_DSC_HELPER
++	select DRM_DISPLAY_HELPER
++	help
++	  Tianma NT37705 1240x2772 DSC command-mode AMOLED panel (realme GT5).
++
+ endmenu
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 3615a76..a9a2bb2 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -116,3 +116,4 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
+ obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
+ obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
+ obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
++obj-$(CONFIG_DRM_PANEL_TIANMA_NT37705) += panel-tianma-nt37705.o
+-- 
+2.56.1
+

@@ -165,7 +165,7 @@ static int tfa9873_apply_init(struct tfa9873_priv *tfa)
 	regmap_update_bits(tfa->regmap, TFA9873_REG_TDM_CFG3,
 			   TFA9873_TDMSPKE | TFA9873_TDMSPK_S1 |
 			   TFA9873_TDMCSE | TFA9873_TDMVSE,
-			   TFA9873_TDMSPKE | TFA9873_TDMSPK_S1 | TFA9873_TDMCSE);
+			   TFA9873_TDMSPKE | TFA9873_TDMCSE);
 
 	/* Stereo slot mapping from stock RMX3820 tfa98xx.cnt (0x34=ch0 Left, 0x35=ch1 Right) */
 	if (tfa->channel == 1) {

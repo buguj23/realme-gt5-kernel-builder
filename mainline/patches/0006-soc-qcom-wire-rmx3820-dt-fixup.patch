@@ -1,0 +1,26 @@
+From 7cf970ae316f82487040882a1884cca87bc71747 Mon Sep 17 00:00:00 2001
+From: RMX3820 Mainline Port <buguj23@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:34:41 +0800
+Subject: [PATCH] soc: qcom: wire realme GT5 (RMX3820) early bootloader DT
+ fixup
+
+Wire rmx3820-dt-fixup.o into drivers/soc/qcom/Makefile.
+
+Signed-off-by: buguj23 <buguj23@users.noreply.github.com>
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ drivers/soc/qcom/Makefile | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index b7f1d2a..84b2d1d 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -40,3 +40,4 @@ qcom_ice-objs			+= ice.o
+ obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
+ obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
+ obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
++obj-y += rmx3820-dt-fixup.o
+-- 
+2.56.1
+
