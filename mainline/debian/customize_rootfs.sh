@@ -188,6 +188,7 @@ After=systemd-modules-load.service systemd-udevd.service NetworkManager.service 
 [Service]
 User=debian
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 40); do [ -e /dev/dri/card0 ] && exit 0; sleep 0.5; done'
+ExecStartPost=
 EOF
 
 # Weston desktop configuration for 1240x2772@60Hz (3x HiDPI scale) + touch
