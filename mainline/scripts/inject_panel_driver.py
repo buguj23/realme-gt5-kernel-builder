@@ -41,3 +41,15 @@ if os.path.exists(panel_src):
         with open(mk_path, "a") as f:
             f.write("\nobj-$(CONFIG_DRM_PANEL_TIANMA_NT37705) += panel-tianma-nt37705.o\n")
     print("Injected panel-tianma-nt37705.c cleanly.")
+
+fixup_src = os.path.join(DRIVERS_DIR, "rmx3820-dt-fixup.c")
+if os.path.exists(fixup_src):
+    dst = os.path.join(LINUX_SRC, "drivers/soc/qcom/rmx3820-dt-fixup.c")
+    shutil.copy2(fixup_src, dst)
+    mk_path = os.path.join(LINUX_SRC, "drivers/soc/qcom/Makefile")
+    with open(mk_path, "r") as f:
+        mk = f.read()
+    if "rmx3820-dt-fixup.o" not in mk:
+        with open(mk_path, "a") as f:
+            f.write("\nobj-y += rmx3820-dt-fixup.o\n")
+    print("Injected rmx3820-dt-fixup.c cleanly.")
