@@ -285,6 +285,10 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
 	if (ret < 0)
 		dev_warn(&ctx->dsi->dev, "failed to transmit PPS: %d\n", ret);
+	dev_info(&ctx->dsi->dev, "DSC PPS: fl_bpg=%u nfl=0x%04x slice=0x%04x dec=%u inc=%u\n",
+		 ctx->dsc.first_line_bpg_offset, ctx->dsc.nfl_bpg_offset,
+		 ctx->dsc.slice_bpg_offset, ctx->dsc.initial_dec_delay,
+		 ctx->dsc.scale_increment_interval);
 
 	ret = mipi_dsi_compression_mode(ctx->dsi, true);
 	if (ret < 0)
@@ -449,6 +453,7 @@ static int tianma_nt37705_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.bits_per_component = 10;
 	ctx->dsc.bits_per_pixel = 8 << 4;
 	ctx->dsc.block_pred_enable = true;
+	ctx->dsc.first_line_bpg_offset = 15;
 	dsi->dsc = &ctx->dsc;
 
 	ctx->panel.prepare_prev_first = true;

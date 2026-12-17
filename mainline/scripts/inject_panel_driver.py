@@ -123,3 +123,35 @@ if os.path.exists(a6xx_path):
         print("a6xx_gpu.c already patched.")
     else:
         raise RuntimeError("Could not locate ifpc_reglist block in a6xx_gpu.c")
+
+# Support DSC 1.1 SCR v1 (DRM_DSC_1_2_444) + panel-specified first_line_bpg_offset (e.g. 15 on NT37705)
+dsi_host_path = os.path.join(LINUX_SRC, "drivers/gpu/drm/msm/dsi/dsi_host.c")
+if os.path.exists(dsi_host_path):
+    with open(dsi_host_path, "r") as f:
+        src = f.read()
+    old_dsc = """\t/* DPU supports only pre-SCR panels */
+\tret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
+\tif (ret) {
+\t\tDRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\\n");
+\t\treturn ret;
+\t}"""
+    new_dsc = """\t/* Preserve panel-provided first_line_bpg_offset & use SCR v1 (1.2_444) RC table when requested */
+\t{
+\t\tu8 saved_fl_bpg = dsc->first_line_bpg_offset;
+\t\tret = drm_dsc_setup_rc_params(dsc, saved_fl_bpg ? DRM_DSC_1_2_444 : DRM_DSC_1_1_PRE_SCR);
+\t\tif (ret) {
+\t\t\tDRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\\n");
+\t\t\treturn ret;
+\t\t}
+\t\tif (saved_fl_bpg)
+\t\t\tdsc->first_line_bpg_offset = saved_fl_bpg;
+\t}"""
+    if old_dsc in src:
+        src = src.replace(old_dsc, new_dsc, 1)
+        with open(dsi_host_path, "w") as f:
+            f.write(src)
+        print("Patched dsi_host.c: support DSC SCR v1 (1_2_444) + panel first_line_bpg_offset.")
+    elif "saved_fl_bpg" in src:
+        print("dsi_host.c already patched.")
+    else:
+        raise RuntimeError("Could not locate drm_dsc_setup_rc_params block in dsi_host.c")
