@@ -752,7 +752,7 @@
 		compatible = "tianma,nt37705";
 		reg = <0>;
 
-		pinctrl-0 = <&sde_dsi_active>, <&sde_te_active>;
+		pinctrl-0 = <&sde_dsi_active>, <&sde_te_active>, <&iris_active>, <&pxlw_clk_default>;
 		pinctrl-1 = <&sde_dsi_suspend>, <&sde_te_suspend>;
 		pinctrl-names = "default", "sleep";
 
@@ -763,6 +763,10 @@
 
 		reset-gpios = <&tlmm 133 GPIO_ACTIVE_LOW>;
 		vout-gpios = <&tlmm 90 GPIO_ACTIVE_HIGH>;
+		iris-vdd09-gpios = <&tlmm 105 GPIO_ACTIVE_HIGH>;
+		iris-vdd18-gpios = <&tlmm 92 GPIO_ACTIVE_HIGH>;
+		iris-reset-gpios = <&tlmm 109 GPIO_ACTIVE_HIGH>;
+		iris-wakeup-gpios = <&tlmm 129 GPIO_ACTIVE_HIGH>;
 
 		port {
 			panel0_in: endpoint {
@@ -845,6 +849,15 @@
 	pmk8550_sleep_clk: sleep-clk-state {
 		pins = "gpio3";
 		function = "func1";
+		input-disable;
+		output-enable;
+		bias-disable;
+		power-source = <0>;
+	};
+
+	pxlw_clk_default: pxlw-clk-default-state {
+		pins = "gpio5";
+		function = "func2";
 		input-disable;
 		output-enable;
 		bias-disable;
@@ -976,6 +989,29 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	iris_active: iris-active-state {
+		reset-pins {
+			pins = "gpio109";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		wakeup-pins {
+			pins = "gpio129";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		vdd-pins {
+			pins = "gpio92", "gpio105";
+			function = "gpio";
+			drive-strength = <8>;
+			bias-disable;
+		};
 	};
 
 	ts_irq: ts-irq-state {

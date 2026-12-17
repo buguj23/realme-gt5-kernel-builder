@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/spinlock.h>
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
@@ -23,18 +24,84 @@
 
 #include <video/mipi_display.h>
 
+#define IRIS_1W_PULSE_DELAY_US		56
+#define IRIS_1W_CMD_DELAY_US		10
+#define IRIS_1W_END_DELAY_US		230
+#define IRIS_1W_POWER_DOWN_SYS_PULSES	4
+
 struct tianma_nt37705 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *vout_gpio;
+	struct gpio_desc *iris_vdd09_gpio;
+	struct gpio_desc *iris_vdd18_gpio;
+	struct gpio_desc *iris_reset_gpio;
+	struct gpio_desc *iris_wakeup_gpio;
 	struct regulator_bulk_data supplies[4];
+	spinlock_t iris_lock;
 };
 
 static inline struct tianma_nt37705 *to_tianma_nt37705(struct drm_panel *panel)
 {
 	return container_of(panel, struct tianma_nt37705, panel);
+}
+
+static void iris_send_one_wire_pulses(struct tianma_nt37705 *ctx, int count)
+{
+	unsigned long flags;
+	int i;
+
+	if (!ctx->iris_wakeup_gpio)
+		return;
+
+	spin_lock_irqsave(&ctx->iris_lock, flags);
+	for (i = 0; i < count; i++) {
+		gpiod_set_value(ctx->iris_wakeup_gpio, 1);
+		udelay(IRIS_1W_PULSE_DELAY_US);
+		gpiod_set_value(ctx->iris_wakeup_gpio, 0);
+		udelay(IRIS_1W_PULSE_DELAY_US);
+	}
+	udelay(IRIS_1W_CMD_DELAY_US);
+	spin_unlock_irqrestore(&ctx->iris_lock, flags);
+
+	udelay(IRIS_1W_END_DELAY_US);
+}
+
+static void iris_enable_abyp(struct tianma_nt37705 *ctx)
+{
+	if (!ctx->iris_reset_gpio)
+		return;
+
+	if (ctx->iris_vdd09_gpio)
+		gpiod_set_value_cansleep(ctx->iris_vdd09_gpio, 1);
+	if (ctx->iris_vdd18_gpio)
+		gpiod_set_value_cansleep(ctx->iris_vdd18_gpio, 1);
+	if (ctx->iris_wakeup_gpio)
+		gpiod_set_value_cansleep(ctx->iris_wakeup_gpio, 0);
+
+	usleep_range(5000, 6000);
+
+	/* Stock iris_reset_chip(): LOW 1ms -> HIGH, defaults to ABYP */
+	gpiod_set_value_cansleep(ctx->iris_reset_gpio, 0);
+	usleep_range(1000, 1500);
+	gpiod_set_value_cansleep(ctx->iris_reset_gpio, 1);
+	usleep_range(25000, 26000);
+
+	/* Stock iris_sleep_abyp_power_down(): 4 pulses -> low-power ABYP */
+	iris_send_one_wire_pulses(ctx, IRIS_1W_POWER_DOWN_SYS_PULSES);
+	usleep_range(2000, 3000);
+}
+
+static void iris_disable(struct tianma_nt37705 *ctx)
+{
+	if (ctx->iris_reset_gpio)
+		gpiod_set_value_cansleep(ctx->iris_reset_gpio, 0);
+	if (ctx->iris_vdd18_gpio)
+		gpiod_set_value_cansleep(ctx->iris_vdd18_gpio, 0);
+	if (ctx->iris_vdd09_gpio)
+		gpiod_set_value_cansleep(ctx->iris_vdd09_gpio, 0);
 }
 
 static void tianma_nt37705_reset(struct tianma_nt37705 *ctx)
@@ -86,9 +153,9 @@ static int tianma_nt37705_on(struct tianma_nt37705 *ctx)
 	mipi_dsi_dcs_set_page_address_multi(&dsi_ctx, 0, 2772 - 1);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x44, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x03, 0x03);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0xab, 0x28, 0x00, 0x0c, 0xf2,
@@ -166,9 +233,8 @@ static int tianma_nt37705_on(struct tianma_nt37705 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2f, 0x30);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6d, 0x01);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x01);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	return dsi_ctx.accum_err;
 }
@@ -191,11 +257,15 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 {
 	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
 	struct drm_dsc_picture_parameter_set pps;
+	u8 pwr_mode = 0, id1 = 0, id2 = 0, id3 = 0;
 	int ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 	if (ret < 0)
 		return ret;
+
+	/* Bring up Pixelworks Iris X7 bridge in Analog Bypass (ABYP) mode */
+	iris_enable_abyp(ctx);
 
 	if (ctx->vout_gpio)
 		gpiod_set_value_cansleep(ctx->vout_gpio, 1);
@@ -206,6 +276,7 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	ret = tianma_nt37705_on(ctx);
 	if (ret < 0) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+		iris_disable(ctx);
 		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 		return ret;
 	}
@@ -218,6 +289,16 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_compression_mode(ctx->dsi, true);
 	if (ret < 0)
 		dev_warn(&ctx->dsi->dev, "failed to enable compression mode: %d\n", ret);
+
+	/* Hardware readback check through Iris X7 ABYP -> NT37705 */
+	mipi_dsi_dcs_read(ctx->dsi, MIPI_DCS_GET_POWER_MODE, &pwr_mode, 1);
+	mipi_dsi_dcs_read(ctx->dsi, 0xda, &id1, 1);
+	mipi_dsi_dcs_read(ctx->dsi, 0xdb, &id2, 1);
+	mipi_dsi_dcs_read(ctx->dsi, 0xdc, &id3, 1);
+	dev_info(&ctx->dsi->dev, "NT37705 readback: pwr=0x%02x id=%02x:%02x:%02x\n",
+		 pwr_mode, id1, id2, id3);
+
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	return 0;
 }
@@ -234,6 +315,7 @@ static int tianma_nt37705_unprepare(struct drm_panel *panel)
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	if (ctx->vout_gpio)
 		gpiod_set_value_cansleep(ctx->vout_gpio, 0);
+	iris_disable(ctx);
 	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 
 	return 0;
@@ -330,6 +412,27 @@ static int tianma_nt37705_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->vout_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->vout_gpio),
 				     "Failed to get vout-gpios\n");
+
+	spin_lock_init(&ctx->iris_lock);
+	ctx->iris_vdd09_gpio = devm_gpiod_get_optional(dev, "iris-vdd09", GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->iris_vdd09_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->iris_vdd09_gpio),
+				     "Failed to get iris-vdd09-gpios\n");
+
+	ctx->iris_vdd18_gpio = devm_gpiod_get_optional(dev, "iris-vdd18", GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->iris_vdd18_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->iris_vdd18_gpio),
+				     "Failed to get iris-vdd18-gpios\n");
+
+	ctx->iris_reset_gpio = devm_gpiod_get_optional(dev, "iris-reset", GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->iris_reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->iris_reset_gpio),
+				     "Failed to get iris-reset-gpios\n");
+
+	ctx->iris_wakeup_gpio = devm_gpiod_get_optional(dev, "iris-wakeup", GPIOD_OUT_LOW);
+	if (IS_ERR(ctx->iris_wakeup_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->iris_wakeup_gpio),
+				     "Failed to get iris-wakeup-gpios\n");
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
