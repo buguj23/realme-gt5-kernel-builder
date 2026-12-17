@@ -39,8 +39,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mmdebstrap qemu-user-binfmt debian-archive-keyring squashfs-tools ca-certificates
-          ls -la /proc/sys/fs/binfmt_misc/ || true
+            mmdebstrap arch-test qemu-user qemu-user-binfmt debian-archive-keyring squashfs-tools ca-certificates
+          arch-test arm64 || true
 
       - name: Build Debian ARM64 rootfs with mmdebstrap
         run: |
