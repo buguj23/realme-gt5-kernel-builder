@@ -54,6 +54,35 @@ if os.path.exists(fixup_src):
             f.write("\nobj-y += rmx3820-dt-fixup.o\n")
     print("Injected rmx3820-dt-fixup.c cleanly.")
 
+ts_src = os.path.join(DRIVERS_DIR, "synaptics-tcm-spi.c")
+if os.path.exists(ts_src):
+    dst = os.path.join(LINUX_SRC, "drivers/input/touchscreen/synaptics-tcm-spi.c")
+    shutil.copy2(ts_src, dst)
+    kconfig_path = os.path.join(LINUX_SRC, "drivers/input/touchscreen/Kconfig")
+    with open(kconfig_path, "r") as f:
+        txt = f.read()
+    if "TOUCHSCREEN_SYNAPTICS_TCM_SPI" not in txt:
+        entry = (
+            "\nconfig TOUCHSCREEN_SYNAPTICS_TCM_SPI\n"
+            '\ttristate "Synaptics S3910 TouchComm v1 SPI touchscreen"\n'
+            "\tdepends on SPI_MASTER\n"
+            "\thelp\n"
+            "\t  Synaptics S3910 TouchComm v1 SPI touchscreen driver (realme GT5).\n\n"
+        )
+        idx = txt.rfind("endif")
+        if idx == -1:
+            raise RuntimeError("Could not find endif in drivers/input/touchscreen/Kconfig")
+        txt = txt[:idx] + entry + txt[idx:]
+        with open(kconfig_path, "w") as f:
+            f.write(txt)
+    mk_path = os.path.join(LINUX_SRC, "drivers/input/touchscreen/Makefile")
+    with open(mk_path, "r") as f:
+        mk = f.read()
+    if "synaptics-tcm-spi.o" not in mk:
+        with open(mk_path, "a") as f:
+            f.write("\nobj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_SPI) += synaptics-tcm-spi.o\n")
+    print("Injected synaptics-tcm-spi.c cleanly.")
+
 # Fix Linux v6.18.0 upstream NULL deref in a7xx_patch_pwrup_reglist() for Adreno 740 (ifpc_reglist == NULL)
 a6xx_path = os.path.join(LINUX_SRC, "drivers/gpu/drm/msm/adreno/a6xx_gpu.c")
 if os.path.exists(a6xx_path):
