@@ -186,9 +186,10 @@ SectionUseCase."HiFi" {
 }
 
 BootSequence [
+	cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 0"
 	cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
-	cset "name='Left Speaker Playback Volume' 6"
-	cset "name='Right Speaker Playback Volume' 6"
+	cset "name='Left Speaker Playback Volume' 7"
+	cset "name='Right Speaker Playback Volume' 7"
 	cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
 ]
 EOF
@@ -196,6 +197,7 @@ EOF
 cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/RMX3820/HiFi.conf" <<'EOF'
 SectionVerb {
 	EnableSequence [
+		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 0"
 		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
 	]
 
@@ -208,9 +210,10 @@ SectionDevice."Speaker" {
 	Comment "Built-in Stereo Speakers (TFA9873)"
 
 	EnableSequence [
+		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 0"
 		cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
-		cset "name='Left Speaker Playback Volume' 6"
-		cset "name='Right Speaker Playback Volume' 6"
+		cset "name='Left Speaker Playback Volume' 7"
+		cset "name='Right Speaker Playback Volume' 7"
 	]
 
 	DisableSequence [
@@ -221,47 +224,27 @@ SectionDevice."Speaker" {
 		PlaybackChannels 2
 		PlaybackPriority 300
 		PlaybackPCM "hw:${CardId},0"
-		PlaybackMixer "default:${CardId}"
-		PlaybackMixerElem "MultiMedia1"
-	}
-}
-
-SectionDevice."Headphones" {
-	Comment "WCD9385 Audio Output"
-
-	ConflictingDevice [
-		"Speaker"
-	]
-
-	EnableSequence [
-		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 1"
-	]
-
-	DisableSequence [
-		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 0"
-	]
-
-	Include.wcdhpe.File "/codecs/wcd938x/HeadphoneEnableSeq.conf"
-	Include.wcdhpd.File "/codecs/wcd938x/HeadphoneDisableSeq.conf"
-	Include.rxmhpe.File "/codecs/qcom-lpass/rx-macro/HeadphoneEnableSeq.conf"
-	Include.rxmhpd.File "/codecs/qcom-lpass/rx-macro/HeadphoneDisableSeq.conf"
-
-	Value {
-		PlaybackChannels 2
-		PlaybackPriority 200
-		PlaybackPCM "hw:${CardId},0"
-		PlaybackMixer "default:${CardId}"
-		PlaybackMixerElem "HP Digital"
 	}
 }
 
 SectionDevice."Mic1" {
 	Comment "Internal Microphone"
 
-	Include.wcdmice.File "/codecs/wcd938x/AnalogMic1EnableSeq.conf"
-	Include.wcdmicd.File "/codecs/wcd938x/AnalogMic1DisableSeq.conf"
-	Include.txmhpe.File "/codecs/qcom-lpass/tx-macro/SoundwireMic0EnableSeq.conf"
-	Include.txmhpd.File "/codecs/qcom-lpass/tx-macro/SoundwireMicDisableSeq.conf"
+	EnableSequence [
+		cset "name='ADC1 Switch' on"
+		cset "name='TX DEC0 MUX' 'SWR_MIC'"
+		cset "name='TX SMIC MUX0' 'SWR_MIC0'"
+		cset "name='TX_AIF1_CAP Mixer DEC0' 1"
+		cset "name='TX_DEC0 Volume' 84"
+		cset "name='ADC1_MIXER Switch' 1"
+		cset "name='ADC1 Volume' 14"
+		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
+	]
+
+	DisableSequence [
+		cset "name='ADC1 Switch' off"
+		cset "name='TX_AIF1_CAP Mixer DEC0' 0"
+	]
 
 	Value {
 		CaptureChannels 1
