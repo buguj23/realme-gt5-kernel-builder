@@ -869,10 +869,6 @@
 	status = "okay";
 };
 
-&qupv3_id_2 {
-	status = "okay";
-};
-
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8550/realme/rmx3820/adsp.mbn",
 			"qcom/sm8550/realme/rmx3820/adsp_dtb.mbn";
