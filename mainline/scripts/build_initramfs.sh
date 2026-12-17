@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Build two minimal arm64 BusyBox initramfs images:
-# 1) probe: timestamp marker + 30s auto-reboot to stock Android (first boot verification)
-# 2) ncm:   read-only blockdev + USB NCM gadget (172.16.42.1) + telnetd + 180s watchdog reboot
+# 1) probe: timestamp marker + 25s auto-reboot to stock Android
+# 2) ncm:   read-only blockdev + USB NCM gadget (172.16.42.1) + telnetd + 180s watchdog
+#           + optional PID 1 switch_root into RAM Debian SquashFS + OverlayFS
 
 BUSYBOX_BIN="$(cd "$(dirname "${1:?Usage: $0 <arm64-busybox-static> <out-dir>}")" && pwd)/$(basename "$1")"
 OUT_DIR="${2:?Usage: $0 <arm64-busybox-static> <out-dir>}"
@@ -37,7 +38,6 @@ echo "=== RMX3820 MAINLINE PROBE ALIVE ===" > /dev/kmsg
 cat /proc/uptime > /dev/kmsg
 cat /proc/device-tree/compatible > /dev/kmsg 2>/dev/null || true
 
-# Wait 25s then reboot cleanly back to stock Android
 sleep 25
 echo "=== RMX3820 PROBE AUTO-REBOOT ===" > /dev/kmsg
 reboot -f
@@ -46,12 +46,12 @@ chmod +x "$PROBE_ROOT/init"
 build_cpio "$PROBE_ROOT" "$OUT_DIR/initramfs-probe.cpio.gz"
 rm -rf "$PROBE_ROOT"
 
-# --- 2. USB NCM initramfs ---
+# --- 2. USB NCM + RAM Debian switch_root initramfs ---
 NCM_ROOT="$(mktemp -d)"
-mkdir -p "$NCM_ROOT"/{bin,sbin,dev,proc,sys,run,tmp,etc,config}
+mkdir -p "$NCM_ROOT"/{bin,sbin,dev,proc,sys,run,tmp,etc,config,mnt,newroot}
 cp "$BUSYBOX_BIN" "$NCM_ROOT/bin/busybox"
 chmod +x "$NCM_ROOT/bin/busybox"
-for app in sh echo sleep reboot mount umount dmesg cat ls ip ifconfig udhcpd telnetd blockdev mkdir ln seq grep awk; do
+for app in sh echo sleep reboot mount umount dmesg cat ls ip ifconfig udhcpd telnetd blockdev mkdir ln seq grep awk wget tar gunzip losetup switch_root killall kill rm touch cp; do
   ln -s busybox "$NCM_ROOT/bin/$app"
 done
 
@@ -71,11 +71,12 @@ export PATH=/bin:/sbin
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+mount -t tmpfs -o size=64M tmpfs /run
 mkdir -p /dev/pts /sys/kernel/config
 mount -t devpts devpts /dev/pts
 mount -t configfs none /sys/kernel/config
 
-# Safety first: set all internal UFS block devices read-only
+# Safety first: set any visible internal UFS block devices read-only
 for blk in /dev/sd[a-z] /dev/sd[a-z][0-9]*; do
   [ -b "$blk" ] && blockdev --setro "$blk" 2>/dev/null || true
 done
@@ -88,6 +89,7 @@ done
     reboot -f
   fi
 ) &
+WATCHDOG_PID=$!
 
 # Setup USB NCM gadget (wait up to 15s for UDC to finish async probe)
 UDC=""
@@ -101,6 +103,7 @@ for i in $(seq 1 15); do
   [ -n "$UDC" ] && break
   sleep 1
 done
+
 if [ -n "$UDC" ]; then
   G=/sys/kernel/config/usb_gadget/g1
   mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0"
@@ -119,21 +122,40 @@ if [ -n "$UDC" ]; then
   ip link set usb0 up 2>/dev/null || ifconfig usb0 172.16.42.1 up
   ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
   udhcpd /etc/udhcpd.conf &
+  UDHCPD_PID=$!
   telnetd -l /bin/sh &
+  TELNETD_PID=$!
 else
   echo "=== RMX3820 DIAG: NO UDC FOUND ===" > /dev/kmsg
-  mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
-  echo "=== DEVICES_DEFERRED ===" > /dev/kmsg
-  cat /sys/kernel/debug/devices_deferred 2>/dev/null | head -n 60 > /dev/kmsg
-  echo "=== PLATFORM USB/PHY/SPMI ===" > /dev/kmsg
-  ls /sys/bus/platform/devices 2>/dev/null | grep -iE "usb|phy|spmi|rsc|gcc|tcsr" > /dev/kmsg
-  ls /sys/bus/platform/drivers/dwc3-qcom /sys/bus/platform/drivers/qcom-snps-eusb2-hsphy /sys/bus/platform/drivers/snps-eusb2-hsphy /sys/bus/platform/drivers/qcom-eusb2-repeater 2>&1 > /dev/kmsg
   sleep 3
   reboot -f
 fi
 
+# PID 1 event loop: stay in initramfs shell until /run/switch_root.ready is created
 while true; do
-  sleep 60
+  if [ -f /run/switch_root.ready ] && [ -x /newroot/sbin/init ]; then
+    echo "=== RMX3820 SWITCHING ROOT TO RAM DEBIAN ===" > /dev/kmsg
+    kill "$TELNETD_PID" "$UDHCPD_PID" "$WATCHDOG_PID" 2>/dev/null || true
+    killall telnetd udhcpd 2>/dev/null || true
+    sleep 1
+
+    mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
+    # Mask Gunyah /hypervisor node so systemd-detect-virt reports "none"
+    if [ -d /sys/firmware/devicetree/base/hypervisor ]; then
+      mkdir -p /run/empty-hypervisor
+      mount --bind /run/empty-hypervisor /sys/firmware/devicetree/base/hypervisor 2>/dev/kmsg || true
+    fi
+
+    mount --move /dev /newroot/dev
+    mount --move /proc /newroot/proc
+    mount --move /sys /newroot/sys
+    mount --move /run /newroot/run
+
+    exec switch_root /newroot /sbin/init
+    echo "=== SWITCH_ROOT FAILED, REBOOTING ===" > /dev/kmsg
+    reboot -f
+  fi
+  sleep 1
 done
 EOF
 chmod +x "$NCM_ROOT/init"

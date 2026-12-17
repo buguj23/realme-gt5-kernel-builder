@@ -1,0 +1,71 @@
+name: Build Debian ARM64 RAM Rootfs (RMX3820)
+
+on:
+  push:
+    branches:
+      - mainline-linux
+    paths:
+      - "mainline/debian/**"
+      - ".github/workflows/build-debian-rootfs.yml"
+  workflow_dispatch:
+    inputs:
+      debian_suite:
+        type: string
+        description: "Debian suite (e.g. trixie)"
+        required: true
+        default: "trixie"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gt5-debian-rootfs-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build-rootfs:
+    name: Debian ${{ inputs.debian_suite || 'trixie' }} ARM64 SquashFS
+    runs-on: ubuntu-latest
+    env:
+      SUITE: ${{ inputs.debian_suite || 'trixie' }}
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Install mmdebstrap, QEMU arm64 binfmt, and squashfs-tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap qemu-user-static binfmt-support squashfs-tools ca-certificates
+          sudo update-binfmts --enable qemu-aarch64 || true
+
+      - name: Build Debian ARM64 rootfs with mmdebstrap
+        run: |
+          mkdir -p out/debian
+          sudo mmdebstrap \
+            --architectures=arm64 \
+            --variant=minbase \
+            --components="main,contrib,non-free,non-free-firmware" \
+            --include="systemd,systemd-sysv,dbus,udev,kmod,iproute2,iputils-ping,openssh-server,sudo,ca-certificates,curl,nano,less,procps,psmisc,usbutils,pciutils,i2c-tools,evtest,libdrm-tests,kmscube,mesa-utils,libgl1-mesa-dri,mesa-vulkan-drivers,weston,seatd,iw,wpasupplicant,bluez,alsa-utils,python3,locales" \
+            --customize-hook='bash mainline/debian/customize_rootfs.sh "$1"' \
+            "$SUITE" \
+            out/debian/rootfs-dir \
+            http://deb.debian.org/debian
+
+          sudo mksquashfs out/debian/rootfs-dir out/debian/debian-rootfs.squashfs \
+            -comp zstd -Xcompression-level 6 -no-exports -noappend -processors "$(nproc)"
+          sudo chown -R "$(id -u):$(id -g)" out/debian/debian-rootfs.squashfs
+          sha256sum out/debian/debian-rootfs.squashfs > out/debian/SHA256SUMS.txt
+          ls -lh out/debian/debian-rootfs.squashfs
+
+      - name: Upload Debian ARM64 SquashFS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx3820-debian-arm64-squashfs
+          path: |
+            out/debian/debian-rootfs.squashfs
+            out/debian/SHA256SUMS.txt
+          if-no-files-found: error
