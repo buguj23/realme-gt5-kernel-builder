@@ -3,8 +3,9 @@
  * Tianma NT37705 1240x2772 DSC Command Mode AMOLED DSI panel driver
  * for realme GT5 (RMX3820 / zonda-A).
  *
- * Init sequence and DSC parameters extracted from stock RMX3820 DTB
- * (qcom,mdss_dsi_oplus_zonda_tianma_nt37705_1240_2772_dsc_cmd, timing@sa_fhd_60).
+ * Init sequence, Pixelworks Iris X7 ABYP power-up, DSC 1.1 SCR v1 parameters
+ * (slice_per_pkt = 2), and 60/90/120/144 Hz timings extracted from stock
+ * RMX3820 DTB (qcom,mdss_dsi_oplus_zonda_tianma_nt37705_1240_2772_dsc_cmd).
  */
 
 #include <linux/backlight.h>
@@ -17,6 +18,8 @@
 
 #include <drm/display/drm_dsc.h>
 #include <drm/display/drm_dsc_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -32,6 +35,7 @@
 struct tianma_nt37705 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
+	struct drm_connector *connector;
 	struct drm_dsc_config dsc;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *vout_gpio;
@@ -41,6 +45,8 @@ struct tianma_nt37705 {
 	struct gpio_desc *iris_wakeup_gpio;
 	struct regulator_bulk_data supplies[4];
 	spinlock_t iris_lock;
+	bool prepared;
+	bool enabled;
 };
 
 static inline struct tianma_nt37705 *to_tianma_nt37705(struct drm_panel *panel)
@@ -115,7 +121,104 @@ static void tianma_nt37705_reset(struct tianma_nt37705 *ctx)
 	usleep_range(20000, 21000);
 }
 
-static int tianma_nt37705_on(struct tianma_nt37705 *ctx)
+static int tianma_nt37705_get_vrefresh(struct tianma_nt37705 *ctx)
+{
+	struct drm_connector *conn = ctx->connector;
+	int vrefresh = 60;
+
+	if (conn && conn->state && conn->state->crtc && conn->state->crtc->state) {
+		int v = drm_mode_vrefresh(&conn->state->crtc->state->mode);
+
+		if (v >= 55 && v <= 150)
+			vrefresh = v;
+	}
+
+	return vrefresh;
+}
+
+static void tianma_nt37705_apply_refresh_rate(struct mipi_dsi_multi_context *dsi_ctx,
+					      int vrefresh)
+{
+	if (vrefresh >= 135) {
+		/* 144 Hz (timing@sa_fhd_144) */
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		mipi_dsi_msleep(dsi_ctx, 12);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x30);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x00);
+
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
+		mipi_dsi_msleep(dsi_ctx, 10);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x22, 0x22);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x22, 0x22, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x32);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x00);
+	} else if (vrefresh >= 110) {
+		/* 120 Hz (timing@fhd_sdc_120) */
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		mipi_dsi_msleep(dsi_ctx, 12);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x30);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x00);
+	} else if (vrefresh >= 80) {
+		/* 90 Hz (timing@sa_fhd_90) */
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		mipi_dsi_msleep(dsi_ctx, 12);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x30);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x00);
+
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x01);
+		mipi_dsi_msleep(dsi_ctx, 12);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x11, 0x11);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x11, 0x11, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x31);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x00);
+	} else {
+		/* 60 Hz (timing@sa_fhd_60) */
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+		mipi_dsi_msleep(dsi_ctx, 17);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbe, 0x47);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xa8);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0xb0);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xba, 0x00, 0x00, 0x00, 0x00);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x30);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6d, 0x01);
+		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x01);
+	}
+}
+
+static int tianma_nt37705_on(struct tianma_nt37705 *ctx, int vrefresh)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
@@ -153,9 +256,10 @@ static int tianma_nt37705_on(struct tianma_nt37705 *ctx)
 	mipi_dsi_dcs_set_page_address_multi(&dsi_ctx, 0, 2772 - 1);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x44, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
+	/* Keep brightness at 0 during prepare so uninitialized GRAM never flashes */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0x04);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x00, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0x20);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x90, 0x03, 0x03);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x91, 0xab, 0x28, 0x00, 0x0c, 0xf2,
@@ -223,33 +327,9 @@ static int tianma_nt37705_on(struct tianma_nt37705 *ctx)
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2f, 0x00);
-	mipi_dsi_msleep(&dsi_ctx, 17);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0xa8);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xba, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6f, 0xb0);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xba, 0x00, 0x00, 0x00, 0x00);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x2f, 0x30);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x6d, 0x01);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x35, 0x00, 0x00, 0x00, 0x01);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x51, 0x06, 0x66);
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	tianma_nt37705_apply_refresh_rate(&dsi_ctx, vrefresh);
 
-	return dsi_ctx.accum_err;
-}
-
-static int tianma_nt37705_off(struct tianma_nt37705 *ctx)
-{
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
-
-	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 10);
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
-
+	/* Display On (0x29) & backlight are deferred to enable() after DPU streams frame 0 */
 	return dsi_ctx.accum_err;
 }
 
@@ -258,6 +338,7 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
 	struct drm_dsc_picture_parameter_set pps;
 	u8 pwr_mode = 0, id1 = 0, id2 = 0, id3 = 0;
+	int vrefresh = tianma_nt37705_get_vrefresh(ctx);
 	int ret;
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
@@ -273,7 +354,7 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	usleep_range(5000, 6000);
 	tianma_nt37705_reset(ctx);
 
-	ret = tianma_nt37705_on(ctx);
+	ret = tianma_nt37705_on(ctx, vrefresh);
 	if (ret < 0) {
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		iris_disable(ctx);
@@ -285,7 +366,8 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
 	if (ret < 0)
 		dev_warn(&ctx->dsi->dev, "failed to transmit PPS: %d\n", ret);
-	dev_info(&ctx->dsi->dev, "DSC PPS: fl_bpg=%u nfl=0x%04x slice=0x%04x dec=%u inc=%u\n",
+	dev_info(&ctx->dsi->dev, "DSC PPS (%dHz, spp=%u): fl_bpg=%u nfl=0x%04x slice=0x%04x dec=%u inc=%u\n",
+		 vrefresh, ctx->dsi->dsc_slice_per_pkt,
 		 ctx->dsc.first_line_bpg_offset, ctx->dsc.nfl_bpg_offset,
 		 ctx->dsc.slice_bpg_offset, ctx->dsc.initial_dec_delay,
 		 ctx->dsc.scale_increment_interval);
@@ -303,18 +385,48 @@ static int tianma_nt37705_prepare(struct drm_panel *panel)
 		 pwr_mode, id1, id2, id3);
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	ctx->prepared = true;
 
 	return 0;
+}
+
+static int tianma_nt37705_enable(struct drm_panel *panel)
+{
+	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	/* Allow DPU to flush the first valid compressed frame into panel GRAM */
+	usleep_range(20000, 22000);
+
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	ctx->enabled = true;
+
+	return dsi_ctx.accum_err;
+}
+
+static int tianma_nt37705_disable(struct drm_panel *panel)
+{
+	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->enabled = false;
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 10);
+
+	return dsi_ctx.accum_err;
 }
 
 static int tianma_nt37705_unprepare(struct drm_panel *panel)
 {
 	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
-	int ret;
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
-	ret = tianma_nt37705_off(ctx);
-	if (ret < 0)
-		dev_err(&ctx->dsi->dev, "Failed to un-initialize panel: %d\n", ret);
+	ctx->prepared = false;
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	if (ctx->vout_gpio)
@@ -325,30 +437,98 @@ static int tianma_nt37705_unprepare(struct drm_panel *panel)
 	return 0;
 }
 
-/* 1240x2772 @ 60Hz (timing@sa_fhd_60) */
-static const struct drm_display_mode tianma_nt37705_mode = {
-	.clock = (1240 + 64 + 8 + 48) * (2772 + 2 + 2 + 8) * 60 / 1000,
-	.hdisplay = 1240,
-	.hsync_start = 1240 + 64,
-	.hsync_end = 1240 + 64 + 8,
-	.htotal = 1240 + 64 + 8 + 48,
-	.vdisplay = 2772,
-	.vsync_start = 2772 + 2,
-	.vsync_end = 2772 + 2 + 2,
-	.vtotal = 2772 + 2 + 2 + 8,
-	.width_mm = 70,
-	.height_mm = 156,
-	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+static const struct drm_display_mode tianma_nt37705_modes[] = {
+	/* 1240x2772 @ 60Hz (timing@sa_fhd_60, preferred default) */
+	{
+		.clock = (1240 + 64 + 8 + 48) * (2772 + 2 + 2 + 8) * 60 / 1000,
+		.hdisplay = 1240,
+		.hsync_start = 1240 + 64,
+		.hsync_end = 1240 + 64 + 8,
+		.htotal = 1240 + 64 + 8 + 48,
+		.vdisplay = 2772,
+		.vsync_start = 2772 + 2,
+		.vsync_end = 2772 + 2 + 2,
+		.vtotal = 2772 + 2 + 2 + 8,
+		.width_mm = 70,
+		.height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+	},
+	/* 1240x2772 @ 90Hz (timing@sa_fhd_90) */
+	{
+		.clock = (1240 + 64 + 8 + 49) * (2772 + 2 + 2 + 8) * 90 / 1000,
+		.hdisplay = 1240,
+		.hsync_start = 1240 + 64,
+		.hsync_end = 1240 + 64 + 8,
+		.htotal = 1240 + 64 + 8 + 49,
+		.vdisplay = 2772,
+		.vsync_start = 2772 + 2,
+		.vsync_end = 2772 + 2 + 2,
+		.vtotal = 2772 + 2 + 2 + 8,
+		.width_mm = 70,
+		.height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
+	/* 1240x2772 @ 120Hz (timing@fhd_sdc_120) */
+	{
+		.clock = (1240 + 4 + 4 + 4) * (2772 + 2 + 2 + 2) * 120 / 1000,
+		.hdisplay = 1240,
+		.hsync_start = 1240 + 4,
+		.hsync_end = 1240 + 4 + 4,
+		.htotal = 1240 + 4 + 4 + 4,
+		.vdisplay = 2772,
+		.vsync_start = 2772 + 2,
+		.vsync_end = 2772 + 2 + 2,
+		.vtotal = 2772 + 2 + 2 + 2,
+		.width_mm = 70,
+		.height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
+	/* 1240x2772 @ 144Hz (timing@sa_fhd_144) */
+	{
+		.clock = (1240 + 64 + 8 + 48) * (2772 + 2 + 2 + 8) * 144 / 1000,
+		.hdisplay = 1240,
+		.hsync_start = 1240 + 64,
+		.hsync_end = 1240 + 64 + 8,
+		.htotal = 1240 + 64 + 8 + 48,
+		.vdisplay = 2772,
+		.vsync_start = 2772 + 2,
+		.vsync_end = 2772 + 2 + 2,
+		.vtotal = 2772 + 2 + 2 + 8,
+		.width_mm = 70,
+		.height_mm = 156,
+		.type = DRM_MODE_TYPE_DRIVER,
+	},
 };
 
 static int tianma_nt37705_get_modes(struct drm_panel *panel,
 				    struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &tianma_nt37705_mode);
+	struct tianma_nt37705 *ctx = to_tianma_nt37705(panel);
+	int i, count = 0;
+
+	ctx->connector = connector;
+	connector->display_info.width_mm = tianma_nt37705_modes[0].width_mm;
+	connector->display_info.height_mm = tianma_nt37705_modes[0].height_mm;
+
+	for (i = 0; i < ARRAY_SIZE(tianma_nt37705_modes); i++) {
+		struct drm_display_mode *mode;
+
+		mode = drm_mode_duplicate(connector->dev, &tianma_nt37705_modes[i]);
+		if (!mode)
+			return -ENOMEM;
+
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+		count++;
+	}
+
+	return count;
 }
 
 static const struct drm_panel_funcs tianma_nt37705_funcs = {
 	.prepare = tianma_nt37705_prepare,
+	.enable = tianma_nt37705_enable,
+	.disable = tianma_nt37705_disable,
 	.unprepare = tianma_nt37705_unprepare,
 	.get_modes = tianma_nt37705_get_modes,
 };
@@ -356,9 +536,13 @@ static const struct drm_panel_funcs tianma_nt37705_funcs = {
 static int tianma_nt37705_bl_update_status(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct tianma_nt37705 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
 	u8 payload[2] = { (brightness >> 8) & 0xff, brightness & 0xff };
 	int ret;
+
+	if (!ctx || !ctx->prepared)
+		return 0;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
@@ -455,6 +639,7 @@ static int tianma_nt37705_probe(struct mipi_dsi_device *dsi)
 	ctx->dsc.block_pred_enable = true;
 	ctx->dsc.first_line_bpg_offset = 15;
 	dsi->dsc = &ctx->dsc;
+	dsi->dsc_slice_per_pkt = 2;
 
 	ctx->panel.prepare_prev_first = true;
 	ctx->panel.backlight = tianma_nt37705_create_backlight(dsi);

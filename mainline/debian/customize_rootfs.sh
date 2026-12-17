@@ -104,6 +104,7 @@ snd_soc_lpass_va_macro
 soundwire_qcom
 snd_soc_wcd938x_sdw
 snd_soc_wcd938x
+snd_soc_tfa9873
 snd_soc_sc8280xp
 EOF
 
@@ -143,7 +144,10 @@ cat > "$ROOTFS/usr/local/sbin/rmx3820-audio-init.sh" <<'EOF'
 #!/bin/sh
 for i in $(seq 1 30); do
   if [ -d /proc/asound/card0 ]; then
-    amixer -c 0 cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 1 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="SECONDARY_MI2S_RX Audio Mixer MultiMedia1" 1 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="Left Speaker Playback Volume" 8 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="Right Speaker Playback Volume" 8 >/dev/null 2>&1 || true
+    amixer -c 0 cset name="RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1" 0 >/dev/null 2>&1 || true
     amixer -c 0 cset name="TX DEC0 MUX" "SWR_MIC" >/dev/null 2>&1 || true
     amixer -c 0 cset name="TX SMIC MUX0" "SWR_MIC0" >/dev/null 2>&1 || true
     amixer -c 0 cset name="TX_AIF1_CAP Mixer DEC0" 1 >/dev/null 2>&1 || true
@@ -171,6 +175,111 @@ ExecStart=/usr/local/sbin/rmx3820-audio-init.sh
 WantedBy=multi-user.target
 EOF
 
+# ALSA UCM2 profile for RMX3820 (SM8550-QRD: WCD9385 output + internal analog mic)
+mkdir -p "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD" "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550"
+cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD/SM8550-QRD.conf" <<'EOF'
+Syntax 4
+
+SectionUseCase."HiFi" {
+	File "/Qualcomm/sm8550/QRD/HiFi.conf"
+	Comment "HiFi quality Music."
+}
+
+BootSequence [
+	cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
+	cset "name='Left Speaker Playback Volume' 8"
+	cset "name='Right Speaker Playback Volume' 8"
+	cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
+]
+EOF
+
+cat > "$ROOTFS/usr/share/alsa/ucm2/Qualcomm/sm8550/QRD/HiFi.conf" <<'EOF'
+SectionVerb {
+	EnableSequence [
+		cset "name='MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1"
+	]
+
+	Value {
+		TQ "HiFi"
+	}
+}
+
+SectionDevice."Speaker" {
+	Comment "Built-in Stereo Speakers (TFA9873)"
+
+	EnableSequence [
+		cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 1"
+		cset "name='Left Speaker Playback Volume' 8"
+		cset "name='Right Speaker Playback Volume' 8"
+	]
+
+	DisableSequence [
+		cset "name='SECONDARY_MI2S_RX Audio Mixer MultiMedia1' 0"
+	]
+
+	Value {
+		PlaybackChannels 2
+		PlaybackPriority 300
+		PlaybackPCM "hw:${CardId},0"
+		PlaybackMixer "default:${CardId}"
+		PlaybackMixerElem "MultiMedia1"
+	}
+}
+
+SectionDevice."Headphones" {
+	Comment "WCD9385 Audio Output"
+
+	ConflictingDevice [
+		"Speaker"
+	]
+
+	EnableSequence [
+		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 1"
+	]
+
+	DisableSequence [
+		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 0"
+	]
+
+	Include.wcdhpe.File "/codecs/wcd938x/HeadphoneEnableSeq.conf"
+	Include.wcdhpd.File "/codecs/wcd938x/HeadphoneDisableSeq.conf"
+	Include.rxmhpe.File "/codecs/qcom-lpass/rx-macro/HeadphoneEnableSeq.conf"
+	Include.rxmhpd.File "/codecs/qcom-lpass/rx-macro/HeadphoneDisableSeq.conf"
+
+	Value {
+		PlaybackChannels 2
+		PlaybackPriority 200
+		PlaybackPCM "hw:${CardId},0"
+		PlaybackMixer "default:${CardId}"
+		PlaybackMixerElem "HP Digital"
+	}
+}
+
+SectionDevice."Mic1" {
+	Comment "Internal Microphone"
+
+	Include.wcdmice.File "/codecs/wcd938x/AnalogMic1EnableSeq.conf"
+	Include.wcdmicd.File "/codecs/wcd938x/AnalogMic1DisableSeq.conf"
+	Include.txmhpe.File "/codecs/qcom-lpass/tx-macro/SoundwireMic0EnableSeq.conf"
+	Include.txmhpd.File "/codecs/qcom-lpass/tx-macro/SoundwireMicDisableSeq.conf"
+
+	Value {
+		CaptureChannels 1
+		CapturePriority 200
+		CapturePCM "hw:${CardId},2"
+		CaptureMixerElem "ADC1"
+	}
+}
+EOF
+ln -sf ../../Qualcomm/sm8550/QRD/SM8550-QRD.conf "$ROOTFS/usr/share/alsa/ucm2/conf.d/sm8550/SM8550-QRD.conf"
+
+# Let Phosh handle the power key (screen sleep/wake) instead of systemd-logind powering off
+mkdir -p "$ROOTFS/etc/systemd/logind.conf.d"
+cat > "$ROOTFS/etc/systemd/logind.conf.d/10-rmx3820-pwrkey.conf" <<'EOF'
+[Login]
+HandlePowerKey=ignore
+EOF
+
 # Phosh / Phoc mobile shell configuration for 1240x2772@60Hz (3x HiDPI scale)
 mkdir -p "$ROOTFS/etc/phosh" "$ROOTFS/etc/systemd/system/phosh.service.d"
 cat > "$ROOTFS/etc/phosh/phoc.ini" <<'EOF'
@@ -187,8 +296,12 @@ After=systemd-modules-load.service systemd-udevd.service NetworkManager.service 
 
 [Service]
 User=debian
+Environment=LANG=zh_CN.UTF-8
+Environment=LANGUAGE=zh_CN:zh
+Environment=LC_ALL=zh_CN.UTF-8
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 40); do [ -e /dev/dri/card0 ] && exit 0; sleep 0.5; done'
 ExecStartPost=
+ExecStartPost=+/usr/bin/python3 -c 'import fcntl,os; fd=os.open("/dev/tty0",os.O_RDWR); fcntl.ioctl(fd,0x5606,7); os.close(fd)'
 EOF
 
 # Weston desktop configuration for 1240x2772@60Hz (3x HiDPI scale) + touch
@@ -242,8 +355,12 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
   systemctl mask systemd-resolved.service || true
 
   sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen || true
+  sed -i "s/^# *zh_CN.UTF-8/zh_CN.UTF-8/" /etc/locale.gen || true
   locale-gen || true
-  echo "LANG=en_US.UTF-8" > /etc/default/locale
+  printf "LANG=zh_CN.UTF-8\nLANGUAGE=zh_CN:zh\n" > /etc/default/locale
+  printf "LANG=zh_CN.UTF-8\nLANGUAGE=zh_CN:zh\n" > /etc/environment
+  ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+  echo "Asia/Shanghai" > /etc/timezone
 
   rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*
 '

@@ -155,3 +155,87 @@ if os.path.exists(dsi_host_path):
         print("dsi_host.c already patched.")
     else:
         raise RuntimeError("Could not locate drm_dsc_setup_rc_params block in dsi_host.c")
+
+# Support panel-specified dsc_slice_per_pkt (e.g. slice_per_pkt = 2 on NT37705)
+mipi_dsi_h = os.path.join(LINUX_SRC, "include/drm/drm_mipi_dsi.h")
+if os.path.exists(mipi_dsi_h):
+    with open(mipi_dsi_h, "r") as f:
+        hdr = f.read()
+    old_h = "\tstruct drm_dsc_config *dsc;\n};"
+    new_h = "\tstruct drm_dsc_config *dsc;\n\tu32 dsc_slice_per_pkt;\n};"
+    if old_h in hdr:
+        hdr = hdr.replace(old_h, new_h, 1)
+        with open(mipi_dsi_h, "w") as f:
+            f.write(hdr)
+        print("Patched drm_mipi_dsi.h: added dsc_slice_per_pkt.")
+    elif "dsc_slice_per_pkt" in hdr:
+        print("drm_mipi_dsi.h already patched.")
+    else:
+        raise RuntimeError("Could not locate struct mipi_dsi_device dsc field in drm_mipi_dsi.h")
+
+if os.path.exists(dsi_host_path):
+    with open(dsi_host_path, "r") as f:
+        src = f.read()
+    if "dsc_slice_per_pkt" not in src:
+        replacements = [
+            (
+                "\tstruct drm_display_mode *mode;\n\tstruct drm_dsc_config *dsc;\n",
+                "\tstruct drm_display_mode *mode;\n\tstruct drm_dsc_config *dsc;\n\tu32 dsc_slice_per_pkt;\n",
+            ),
+            (
+                "\tif (dsi->dsc)\n\t\tmsm_host->dsc = dsi->dsc;\n",
+                "\tif (dsi->dsc) {\n\t\tmsm_host->dsc = dsi->dsc;\n\t\tmsm_host->dsc_slice_per_pkt = dsi->dsc_slice_per_pkt ? : 1;\n\t}\n",
+            ),
+            (
+                "\tbytes_per_pkt = dsc->slice_chunk_size; /* * slice_per_pkt; */\n",
+                "\tbytes_per_pkt = dsc->slice_chunk_size * (msm_host->dsc_slice_per_pkt ? : 1);\n",
+            ),
+            (
+                "\tpkt_per_line = slice_per_intf;\n",
+                "\tpkt_per_line = slice_per_intf / (msm_host->dsc_slice_per_pkt ? : 1);\n",
+            ),
+            (
+                "\t\t\twc = msm_host->dsc->slice_chunk_size + 1;\n",
+                "\t\t\twc = msm_host->dsc->slice_chunk_size * (msm_host->dsc_slice_per_pkt ? : 1) + 1;\n",
+            ),
+        ]
+        for old_s, new_s in replacements:
+            if old_s not in src:
+                raise RuntimeError(f"Could not locate slice_per_pkt target in dsi_host.c: {old_s!r}")
+            src = src.replace(old_s, new_s, 1)
+        with open(dsi_host_path, "w") as f:
+            f.write(src)
+        print("Patched dsi_host.c: wired dsc_slice_per_pkt for CMD/VID DSC packetization.")
+    else:
+        print("dsi_host.c dsc_slice_per_pkt already patched.")
+
+# Inject NXP TFA9873 stereo speaker amp codec driver
+tfa_src = os.path.join(DRIVERS_DIR, "tfa9873.c")
+if os.path.exists(tfa_src):
+    dst = os.path.join(LINUX_SRC, "sound/soc/codecs/tfa9873.c")
+    shutil.copy2(tfa_src, dst)
+    kconfig_path = os.path.join(LINUX_SRC, "sound/soc/codecs/Kconfig")
+    with open(kconfig_path, "r") as f:
+        txt = f.read()
+    if "SND_SOC_TFA9873" not in txt:
+        entry = (
+            "\nconfig SND_SOC_TFA9873\n"
+            '\ttristate "NXP Semiconductors TFA9873 Smart Amplifier"\n'
+            "\tdepends on I2C\n"
+            "\tselect REGMAP_I2C\n"
+            "\thelp\n"
+            "\t  NXP TFA9873 non-DSP I2S/TDM smart speaker amplifier driver (realme GT5).\n\n"
+        )
+        idx = txt.rfind("endmenu")
+        if idx == -1:
+            raise RuntimeError("Could not find endmenu in sound/soc/codecs/Kconfig")
+        txt = txt[:idx] + entry + txt[idx:]
+        with open(kconfig_path, "w") as f:
+            f.write(txt)
+    mk_path = os.path.join(LINUX_SRC, "sound/soc/codecs/Makefile")
+    with open(mk_path, "r") as f:
+        mk = f.read()
+    if "snd-soc-tfa9873" not in mk:
+        with open(mk_path, "a") as f:
+            f.write("\nsnd-soc-tfa9873-y := tfa9873.o\nobj-$(CONFIG_SND_SOC_TFA9873) += snd-soc-tfa9873.o\n")
+    print("Injected tfa9873.c cleanly.")
