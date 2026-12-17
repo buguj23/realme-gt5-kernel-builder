@@ -1,6 +1,6 @@
-From 217b63631c172743e4f14ab511c44781fe06fac9 Mon Sep 17 00:00:00 2001
+From ded83c7e380c5f788f00dd66bbf04a4a3217f1a1 Mon Sep 17 00:00:00 2001
 From: RMX3820 Mainline Port <buguj23@users.noreply.github.com>
-Date: Thu, 17 Dec 2026 23:34:41 +0800
+Date: Thu, 17 Dec 2026 23:38:54 +0800
 Subject: [PATCH] Input: touchscreen: add Kconfig and Makefile entries for
  Synaptics S3910 TCM SPI
 
@@ -12,7 +12,6 @@ Co-Authored-By: Antigravity <noreply@anthropic.com>
  drivers/input/touchscreen/Kconfig  | 7 +++++++
  drivers/input/touchscreen/Makefile | 1 +
  2 files changed, 8 insertions(+)
- create mode 100644 drivers/input/touchscreen/Makefile
 
 diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
 index 7d5b72e..0731361 100644
@@ -31,11 +30,13 @@ index 7d5b72e..0731361 100644
 +
  endif
 diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
-new file mode 100644
-index 0000000..0f873b7
---- /dev/null
+index ab9abd1..96ac1db 100644
+--- a/drivers/input/touchscreen/Makefile
 +++ b/drivers/input/touchscreen/Makefile
-@@ -0,0 +1 @@
+@@ -120,3 +120,4 @@ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
+ obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
+ obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
+ obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
 +obj-$(CONFIG_TOUCHSCREEN_SYNAPTICS_TCM_SPI) += synaptics-tcm-spi.o
 -- 
 2.56.1
