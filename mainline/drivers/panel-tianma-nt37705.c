@@ -275,7 +275,7 @@ static int tianma_nt37705_bl_update_status(struct backlight_device *bl)
 	int ret;
 
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-	ret = mipi_dsi_dcs_write(dsi, MIPI_DSI_SET_DISPLAY_BRIGHTNESS,
+	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 				 payload, sizeof(payload));
 	if (ret < 0)
 		return ret;
