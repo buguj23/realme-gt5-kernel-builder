@@ -39,8 +39,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mmdebstrap qemu-user-static binfmt-support squashfs-tools ca-certificates
-          sudo update-binfmts --enable qemu-aarch64 || true
+            mmdebstrap qemu-user-binfmt debian-archive-keyring squashfs-tools ca-certificates
+          ls -la /proc/sys/fs/binfmt_misc/ || true
 
       - name: Build Debian ARM64 rootfs with mmdebstrap
         run: |

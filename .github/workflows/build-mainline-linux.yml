@@ -93,36 +93,7 @@ jobs:
           if ! grep -q "sm8550-realme-rmx3820.dtb" linux-src/arch/arm64/boot/dts/qcom/Makefile; then
             echo 'dtb-$(CONFIG_ARCH_QCOM) += sm8550-realme-rmx3820.dtb' >> linux-src/arch/arm64/boot/dts/qcom/Makefile
           fi
-
-          if [ -f mainline/drivers/panel-tianma-nt37705.c ]; then
-            cp mainline/drivers/panel-tianma-nt37705.c linux-src/drivers/gpu/drm/panel/
-            if ! grep -q "DRM_PANEL_TIANMA_NT37705" linux-src/drivers/gpu/drm/panel/Kconfig; then
-              python3 - <<'PYEOF'
-p = "linux-src/drivers/gpu/drm/panel/Kconfig"
-txt = open(p).read()
-entry = """
-config DRM_PANEL_TIANMA_NT37705
-	tristate "Tianma NT37705 1240x2772 DSC CMD AMOLED DSI panel"
-	depends on OF
-	depends on DRM_MIPI_DSI
-	depends on BACKLIGHT_CLASS_DEVICE
-	select DRM_DISPLAY_DSC_HELPER
-	select DRM_DISPLAY_HELPER
-	help
-	  Tianma NT37705 1240x2772 DSC command-mode AMOLED panel (realme GT5).
-
-endmenu
-"""
-idx = txt.rfind("endmenu")
-assert idx != -1
-txt = txt[:idx] + entry + txt[idx+len("endmenu"):]
-open(p, "w").write(txt)
-PYEOF
-            fi
-            if ! grep -q "panel-tianma-nt37705.o" linux-src/drivers/gpu/drm/panel/Makefile; then
-              echo 'obj-$(CONFIG_DRM_PANEL_TIANMA_NT37705) += panel-tianma-nt37705.o' >> linux-src/drivers/gpu/drm/panel/Makefile
-            fi
-          fi
+          python3 mainline/scripts/inject_panel_driver.py linux-src mainline/drivers
 
       - name: Configure and build kernel, modules, and DTB
         run: |
