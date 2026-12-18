@@ -1,0 +1,359 @@
+From 24f54a910a157eb16bf3d3bbc2701ae48c4ad7a2 Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:48:50 +0800
+Subject: [PATCH] feat(rmx3820): add boot-menu key monitor and INTF/PMIC
+ diagnostics
+
+Track raw key register values and press edges during the LVGL menu loop,
+export INTF command-mode/tear/autorefresh registers captured from ABL, and
+dump PON/PMIC-GPIO descriptor registers into the handoff DT so a headless
+probe can distinguish transport failures from unresponsive hardware.
+The probe build keeps its countdown running after key interaction so the
+telemetry still reaches the RAM Linux payload.
+---
+ boot/vendor/kshim/src/core/main.c         | 68 +++++++++++++++++++
+ boot/vendor/kshim/src/core/platform.c     | 80 +++++++++++++++++++++++
+ boot/vendor/kshim/src/drivers/keys.c      | 35 +++++++---
+ boot/vendor/kshim/src/dt/splash.c         | 18 +++++
+ boot/vendor/kshim/src/include/platform.h  |  2 +
+ boot/vendor/kshim/src/include/qcom_dt.h   |  3 +
+ boot/vendor/kshim/src/include/qcom_keys.h |  4 ++
+ 7 files changed, 202 insertions(+), 8 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/main.c b/boot/vendor/kshim/src/core/main.c
+index 125411a..93c99e3 100644
+--- a/boot/vendor/kshim/src/core/main.c
++++ b/boot/vendor/kshim/src/core/main.c
+@@ -1227,6 +1227,16 @@ int kshim_main(
+                                         pos += (size_t)wn;
+                                     }
+                                     (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-pipes", buf);
++                                    if (dd->intf_idx || dd->intf_tear_ar || dd->intf_cmd_trig_en ||
++                                        dd->intf_timing_en || dd->intf_status) {
++                                        snprintf(buf, sizeof(buf),
++                                            "i=%u tim=%x trig=%x sts=%x tear=%x ar=%x",
++                                            dd->intf_idx, dd->intf_timing_en,
++                                            dd->intf_cmd_trig_en, dd->intf_status,
++                                            dd->intf_tear_en, dd->intf_tear_ar);
++                                        (void)fdt_setprop_string(blob, chosen,
++                                            "kshim,rmx3820-intf", buf);
++                                    }
+                                 }
+ #if defined(CONFIG_QCOM_KEYS) && CONFIG_QCOM_KEYS
+                                 {
+@@ -1247,6 +1257,64 @@ int kshim_main(
+                                         "rc=%d cnt=%u k0=%d/%x k1=%d/%x k2=%d/%x",
+                                         krc, (unsigned)kcnt, r0, v0, r1, v1, r2, v2);
+                                     (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-keys", buf);
++                                    if (!krc) {
++                                        char dbuf[384];
++                                        size_t dp = 0;
++                                        for (size_t ki = 0; ki < kcnt && ki < QCOM_KEYS_MAX && dp + 1 < sizeof(dbuf); ++ki) {
++                                            int wn = snprintf(dbuf + dp, sizeof(dbuf) - dp,
++                                                "%s%u:c=%u:s=%u:b=%llx:o=%x:m=%x:l=%u",
++                                                ki ? ";" : "", (unsigned)ki,
++                                                (unsigned)kd[ki].Code, (unsigned)kd[ki].Source,
++                                                (unsigned long long)kd[ki].Base,
++                                                kd[ki].RegisterOffset, kd[ki].Mask,
++                                                (unsigned)kd[ki].ActiveLow);
++                                            if (wn <= 0 || (size_t)wn >= sizeof(dbuf) - dp) break;
++                                            dp += (size_t)wn;
++                                        }
++                                        (void)fdt_setprop_string(blob, chosen,
++                                            "kshim,rmx3820-keydesc", dbuf);
++                                        const QcomKeyDescriptor *pon = NULL, *pgpio = NULL;
++                                        for (size_t ki = 0; ki < kcnt && ki < QCOM_KEYS_MAX; ++ki) {
++                                            if (!pon && kd[ki].Code == QCOM_KEYCODE_POWER &&
++                                                QCOM_KEY_IS_SPMI_TOKEN(kd[ki].Base))
++                                                pon = &kd[ki];
++                                            if (!pgpio && kd[ki].Source == QCOM_KEY_SOURCE_PMIC_GPIO)
++                                                pgpio = &kd[ki];
++                                        }
++                                        uint32_t p01 = 0xdead, p05 = 0xdead, p10 = 0xdead;
++                                        int rp01 = -9, rp05 = -9, rp10 = -9;
++                                        if (pon) {
++                                            uint64_t hi = pon->Base & ~UINT64_C(0xffffffff);
++                                            rp01 = kshim_qcom_key_read32_status(NULL, hi | 0x1301u, &p01);
++                                            rp05 = kshim_qcom_key_read32_status(NULL, hi | 0x1305u, &p05);
++                                            rp10 = kshim_qcom_key_read32_status(NULL, hi | 0x1310u, &p10);
++                                        }
++                                        uint32_t g04 = 0xdead, g05 = 0xdead, g10 = 0xdead;
++                                        uint32_t g40 = 0xdead, g43 = 0xdead, g46 = 0xdead;
++                                        int rg04 = -9, rg05 = -9, rg10 = -9;
++                                        int rg40 = -9, rg43 = -9, rg46 = -9;
++                                        if (pgpio) {
++                                            uint64_t hi = pgpio->Base &
++                                                ~(UINT64_C(0xffffffff) | QCOM_KEY_PMIC_GPIO_FLAG);
++                                            rg04 = kshim_qcom_key_read32_status(NULL, hi | 0x8d04u, &g04);
++                                            rg05 = kshim_qcom_key_read32_status(NULL, hi | 0x8d05u, &g05);
++                                            rg10 = kshim_qcom_key_read32_status(NULL, hi | 0x8d10u, &g10);
++                                            rg40 = kshim_qcom_key_read32_status(NULL, hi | 0x8d40u, &g40);
++                                            rg43 = kshim_qcom_key_read32_status(NULL, hi | 0x8d43u, &g43);
++                                            rg46 = kshim_qcom_key_read32_status(NULL, hi | 0x8d46u, &g46);
++                                        }
++                                        snprintf(buf, sizeof(buf),
++                                            "pon=%d:%x/%d:%x/%d:%x g6=%d:%x/%d:%x/%d:%x/%d:%x/%d:%x/%d:%x",
++                                            rp01, p01, rp05, p05, rp10, p10,
++                                            rg04, g04, rg05, g05, rg10, g10,
++                                            rg40, g40, rg43, g43, rg46, g46);
++                                        (void)fdt_setprop_string(blob, chosen,
++                                            "kshim,rmx3820-pmic", buf);
++                                    }
++                                    char mbuf[384];
++                                    kshim_platform_keymon_report(mbuf, sizeof(mbuf));
++                                    (void)fdt_setprop_string(blob, chosen,
++                                        "kshim,rmx3820-keymon", mbuf);
+                                 }
+ #endif
+ #if defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE
+diff --git a/boot/vendor/kshim/src/core/platform.c b/boot/vendor/kshim/src/core/platform.c
+index 6b28c38..ab977d9 100644
+--- a/boot/vendor/kshim/src/core/platform.c
++++ b/boot/vendor/kshim/src/core/platform.c
+@@ -168,6 +168,77 @@ static int build_keys(const void *fdt)
+     (void)fdt; return -1;
+ #endif
+ }
++
++/* Menusample: record raw register observations for every initialized key while
++ * the boot menu loop runs. This distinguishes "transport never polled" from
++ * "polled but hardware did not change" without a serial console. */
++#if CONFIG_QCOM_KEYS && !CONFIG_KSHIM_DIAGNOSTIC_UI_ONLY
++struct keymon_entry {
++    uint32_t First, Min, Max, Samples;
++    int LastStatus;
++    uint8_t LastPressed, PressEdges;
++};
++static struct keymon_entry KeyMon[QCOM_KEYS_MAX];
++static uint8_t KeyMonCount, KeyMonReady;
++static uint32_t KeyMonLoops;
++static int KeyMonBuild = -99;
++static void keymon_reset(const QcomKeys *keys)
++{
++    memset(KeyMon, 0, sizeof(KeyMon));
++    KeyMonLoops = 0;
++    KeyMonCount = (keys && keys->Count <= QCOM_KEYS_MAX) ? keys->Count : 0;
++    for (uint8_t i = 0; i < KeyMonCount; ++i) {
++        KeyMon[i].First = UINT32_MAX;
++        KeyMon[i].Min = UINT32_MAX;
++        KeyMon[i].LastStatus = -99;
++    }
++    KeyMonReady = 1;
++}
++static void keymon_sample(const QcomKeys *keys)
++{
++    if (!KeyMonReady || keys == NULL) return;
++    ++KeyMonLoops;
++    for (uint8_t i = 0; i < KeyMonCount && i < keys->Count; ++i) {
++        uint32_t v = 0;
++        int st = QcomKeysReadRaw(keys, i, &v);
++        KeyMon[i].LastStatus = st;
++        if (st != QCOM_KEYS_OK) continue;
++        if (KeyMon[i].First == UINT32_MAX) KeyMon[i].First = v;
++        if (v < KeyMon[i].Min) KeyMon[i].Min = v;
++        if (v > KeyMon[i].Max) KeyMon[i].Max = v;
++        KeyMon[i].Samples++;
++        uint32_t pressed = (v & keys->Descriptors[i].Mask) ? 1U : 0U;
++        if (keys->Descriptors[i].ActiveLow) pressed = pressed ? 0U : 1U;
++        if ((uint8_t)pressed != KeyMon[i].LastPressed) {
++            KeyMon[i].LastPressed = (uint8_t)pressed;
++            if (pressed) KeyMon[i].PressEdges++;
++        }
++    }
++}
++size_t kshim_platform_keymon_report(char *Out, size_t Capacity)
++{
++    if (Out == NULL || Capacity == 0U) return 0U;
++    size_t pos = 0;
++    int n = snprintf(Out, Capacity, "bld=%d cnt=%u loops=%u", KeyMonBuild,
++                     (unsigned)KeyMonCount, (unsigned)KeyMonLoops);
++    if (n > 0) pos = (size_t)n < Capacity ? (size_t)n : Capacity - 1;
++    for (uint8_t i = 0; i < KeyMonCount && pos + 1 < Capacity; ++i) {
++        n = snprintf(Out + pos, Capacity - pos,
++                     " | %u:st=%d f=%x mn=%x mx=%x n=%u e=%u",
++                     (unsigned)i, KeyMon[i].LastStatus, KeyMon[i].First,
++                     KeyMon[i].Min, KeyMon[i].Max, (unsigned)KeyMon[i].Samples,
++                     (unsigned)KeyMon[i].PressEdges);
++        if (n <= 0 || (size_t)n >= Capacity - pos) break;
++        pos += (size_t)n;
++    }
++    return pos;
++}
++#else
++size_t kshim_platform_keymon_report(char *Out, size_t Capacity)
++{
++    (void)Out; (void)Capacity; return 0U;
++}
++#endif
+ #if CONFIG_KSHIM_FRAMEBUFFER && CONFIG_KSHIM_LVGL
+ static kshim_framebuffer_t Framebuffer;
+ static kshim_lvgl_t Lvgl;
+@@ -568,6 +639,10 @@ static int start_menu(const void *fdt)
+     }
+     if (!config.render_address || kshim_fb_init(&Framebuffer, &config)) return -1;
+     int keys = build_keys(fdt);
++#if CONFIG_QCOM_KEYS && !CONFIG_KSHIM_DIAGNOSTIC_UI_ONLY
++    KeyMonBuild = keys;
++    keymon_reset(&Keys);
++#endif
+ #if CONFIG_KSHIM_SMP
+     int status = kshim_smp_init(fdt);
+     SmpInitialized = status == 0;
+@@ -2581,6 +2656,9 @@ static int platform_select(uint64_t fdt, const char *const *names,
+         uint64_t start = get_current_time();
+         for (;;) {
+             menu_frame();
++#if CONFIG_QCOM_KEYS && !CONFIG_KSHIM_DIAGNOSTIC_UI_ONLY
++            keymon_sample(&Keys);
++#endif
+ #if CONFIG_KSHIM_PAD2PRO_MENU_KEYS
+             /* A transport fault after interaction must not leave the menu
+              * with its timeout cancelled and no working way to select. */
+@@ -2592,6 +2670,7 @@ static int platform_select(uint64_t fdt, const char *const *names,
+                 break;
+             }
+ #endif
++#if !(defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE)
+             if (menu.timeout && kshim_lvgl_has_interacted(&Lvgl)) {
+                 menu.timeout = 0;
+ #if defined(CONFIG_KSHIM_UI_ATLAS) && CONFIG_KSHIM_UI_ATLAS
+@@ -2601,6 +2680,7 @@ static int platform_select(uint64_t fdt, const char *const *names,
+                 kshim_lvgl_set_status(&Lvgl, KSHIM_STR_AUTO_CANCELLED);
+ #endif
+             }
++#endif
+             int index = kshim_lvgl_take_index(&Lvgl);
+             if (index >= 0 && (size_t)index < page->count) {
+                 const char *failure;
+diff --git a/boot/vendor/kshim/src/drivers/keys.c b/boot/vendor/kshim/src/drivers/keys.c
+index 1c19c68..3423c40 100644
+--- a/boot/vendor/kshim/src/drivers/keys.c
++++ b/boot/vendor/kshim/src/drivers/keys.c
+@@ -380,16 +380,14 @@ int QcomKeysBuildFromFdt(
+   return *Count == 0U ? QCOM_KEYS_EIO : QCOM_KEYS_OK;
+ }
+ 
+-int QcomKeyReadPressed(
++static int QcomKeyReadRawValue(
+     const QcomKeys *Keys, const QcomKeyDescriptor *Descriptor,
+-    uint8_t *Pressed)
++    uint32_t *RawValue)
+ {
+   QcomKeyRead32 Read32;
+   uint64_t Address;
+-  uint32_t Value;
+-  int Status;
+ 
+-  if (Keys == NULL || Descriptor == NULL || Pressed == NULL ||
++  if (Keys == NULL || Descriptor == NULL || RawValue == NULL ||
+       !QcomKeyDescriptorValid(Descriptor))
+     return QCOM_KEYS_EINVAL;
+ 
+@@ -412,12 +410,33 @@ int QcomKeyReadPressed(
+     Address = Descriptor->Base + (uint64_t)Descriptor->RegisterOffset;
+   }
+   if (Keys->Read32Status != NULL) {
+-    Status = Keys->Read32Status(Keys->ReadContext, Address, &Value);
+-    if (Status != 0)
++    if (Keys->Read32Status(Keys->ReadContext, Address, RawValue) != 0)
+       return QCOM_KEYS_EIO;
+   } else {
+-    Value = Read32(Keys->ReadContext, Address);
++    *RawValue = Read32(Keys->ReadContext, Address);
+   }
++  return QCOM_KEYS_OK;
++}
++
++int QcomKeysReadRaw(const QcomKeys *Keys, size_t Index, uint32_t *RawValue)
++{
++  if (Keys == NULL || Index >= Keys->Count)
++    return QCOM_KEYS_EINVAL;
++  return QcomKeyReadRawValue(Keys, &Keys->Descriptors[Index], RawValue);
++}
++
++int QcomKeyReadPressed(
++    const QcomKeys *Keys, const QcomKeyDescriptor *Descriptor,
++    uint8_t *Pressed)
++{
++  uint32_t Value;
++  int Status;
++
++  if (Keys == NULL || Descriptor == NULL || Pressed == NULL)
++    return QCOM_KEYS_EINVAL;
++  Status = QcomKeyReadRawValue(Keys, Descriptor, &Value);
++  if (Status != QCOM_KEYS_OK)
++    return Status;
+   Value = (Value & Descriptor->Mask) != 0U ? 1U : 0U;
+   if (Descriptor->ActiveLow)
+     Value = Value ? 0U : 1U;
+diff --git a/boot/vendor/kshim/src/dt/splash.c b/boot/vendor/kshim/src/dt/splash.c
+index c3a5b00..f830cc5 100644
+--- a/boot/vendor/kshim/src/dt/splash.c
++++ b/boot/vendor/kshim/src/dt/splash.c
+@@ -447,6 +447,24 @@ static void rmx3820_dpu_diag_capture(const void *f, int sde,
+         g_rmx3820_dpu_diag.pp_tear[i] = rmx3820_safe_rd(r, io, pps[i] + 0x00u);
+         g_rmx3820_dpu_diag.pp_autorefresh[i] = rmx3820_safe_rd(r, io, pps[i] + 0x30u);
+     }
++    /* DPU >= 5 (SM8550) carries TE/autorefresh in the active INTF block
++     * (INTF_TEAR_* at 0x280..), not in PINGPONG. Capture it to know whether
++     * ABL left command-mode auto-refresh running. */
++    {
++        uint32_t intfs[4];
++        int intf_n = offsets(f, sde, "qcom,sde-intf-off", intfs, 4);
++        for (unsigned i = 0; i < 4U && (int)i < intf_n; ++i) {
++            if ((g_rmx3820_dpu_diag.ctl0_act & (1u << i)) == 0U) continue;
++            g_rmx3820_dpu_diag.intf_idx = i;
++            uint32_t b = intfs[i];
++            g_rmx3820_dpu_diag.intf_timing_en = rmx3820_safe_rd(r, io, b + 0x000u);
++            g_rmx3820_dpu_diag.intf_cmd_trig_en = rmx3820_safe_rd(r, io, b + 0x084u);
++            g_rmx3820_dpu_diag.intf_status = rmx3820_safe_rd(r, io, b + 0x26cu);
++            g_rmx3820_dpu_diag.intf_tear_en = rmx3820_safe_rd(r, io, b + 0x284u);
++            g_rmx3820_dpu_diag.intf_tear_ar = rmx3820_safe_rd(r, io, b + 0x2b4u);
++            break;
++        }
++    }
+     for (unsigned p = 0; p < r->pipe_count && g_rmx3820_dpu_diag.active_pipes < 4u; ++p) {
+         uint32_t b = r->pipe[p];
+         uint32_t src = rmx3820_safe_rd(r, io, b + 0x00u);
+diff --git a/boot/vendor/kshim/src/include/platform.h b/boot/vendor/kshim/src/include/platform.h
+index 859afeb..4423a7f 100644
+--- a/boot/vendor/kshim/src/include/platform.h
++++ b/boot/vendor/kshim/src/include/platform.h
+@@ -67,6 +67,8 @@ int kshim_platform_select_localized_settings(uint64_t fdt, const char *const *na
+                                              uint32_t timeout_ms,
+                                              uint64_t advanced_mask, size_t *selected);
+ int kshim_platform_prepare_handoff(void);
++/* Diagnostic: format the boot-menu key register monitor statistics. */
++size_t kshim_platform_keymon_report(char *Out, size_t Capacity);
+ 
+ 
+ /* Bind a provisioned storage session before showing the settings menu.
+diff --git a/boot/vendor/kshim/src/include/qcom_dt.h b/boot/vendor/kshim/src/include/qcom_dt.h
+index 5972582..22e9ed3 100644
+--- a/boot/vendor/kshim/src/include/qcom_dt.h
++++ b/boot/vendor/kshim/src/include/qcom_dt.h
+@@ -92,6 +92,9 @@ struct kshim_rmx3820_dpu_diag {
+ 	uint32_t ctl0_l0, ctl0_l1, ctl0_e0, ctl0_e1, ctl0_e20, ctl0_e21;
+ 	uint32_t lm_op[2], lm_out[2];
+ 	uint32_t pp_tear[2], pp_autorefresh[2];
++	unsigned intf_idx;
++	uint32_t intf_timing_en, intf_cmd_trig_en, intf_status;
++	uint32_t intf_tear_en, intf_tear_ar;
+ 	unsigned active_pipes;
+ 	struct kshim_rmx3820_pipe_diag pipes[4];
+ };
+diff --git a/boot/vendor/kshim/src/include/qcom_keys.h b/boot/vendor/kshim/src/include/qcom_keys.h
+index 577c539..67adfe9 100644
+--- a/boot/vendor/kshim/src/include/qcom_keys.h
++++ b/boot/vendor/kshim/src/include/qcom_keys.h
+@@ -215,3 +215,7 @@ int QcomKeysPoll(QcomKeys *Keys, QcomKeyEvent *Event);
+ int QcomKeyReadPressed(
+     const QcomKeys *Keys, const QcomKeyDescriptor *Descriptor,
+     uint8_t *Pressed);
++
++/* Read the raw transport word behind one initialized descriptor (unmasked and
++ * not inverted). Provides diagnostics with the exact register state. */
++int QcomKeysReadRaw(const QcomKeys *Keys, size_t Index, uint32_t *RawValue);
+-- 
+2.56.1
+
