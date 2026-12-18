@@ -962,6 +962,10 @@
 };
 
 &pmk8550_vadc {
+	pinctrl-names = "default";
+	pinctrl-0 = <&svooc_therm_default>, <&gpio1_adc_default>,
+		    <&subboard_therm_default>, <&batt_con_therm_default>;
+
 	/* PMK8550 board XO thermistor */
 	channel@44 {
 		reg = <ADC5_GEN3_AMUX1_THM_100K_PU(0)>;
@@ -1158,6 +1162,28 @@
 		output-enable;
 		input-disable;
 	};
+
+	svooc_therm_default: svooc-therm-default-state {
+		pins = "gpio12";
+		function = "normal";
+		bias-high-impedance;
+		bias-disable;
+	};
+};
+
+&pm8550b_gpios {
+	subboard_therm_default: subboard-therm-default-state {
+		pins = "gpio6";
+		function = "normal";
+		bias-high-impedance;
+	};
+
+	batt_con_therm_default: batt-con-therm-default-state {
+		pins = "gpio12";
+		function = "normal";
+		bias-high-impedance;
+		bias-disable;
+	};
 };
 
 &pm8550b_eusb2_repeater {
@@ -1182,6 +1208,12 @@
 		output-enable;
 		bias-disable;
 		power-source = <0>;
+	};
+
+	gpio1_adc_default: gpio1-adc-default-state {
+		pins = "gpio1";
+		function = "normal";
+		bias-high-impedance;
 	};
 };
 
@@ -1422,14 +1454,14 @@
 			pins = "gpio55";
 			function = "gpio";
 			drive-strength = <2>;
-			bias-pull-up;
+			bias-pull-down;
 		};
 
 		en-pins {
 			pins = "gpio30";
 			function = "gpio";
 			drive-strength = <2>;
-			bias-disable;
+			bias-pull-down;
 		};
 
 		fw-pins {

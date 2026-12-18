@@ -106,6 +106,14 @@ snd_soc_wcd938x_sdw
 snd_soc_wcd938x
 snd_soc_tfa9873
 snd_soc_sc8280xp
+qcom_iris
+fastrpc
+nxp_nci_i2c
+leds_qcom_flash
+ir_spi
+pmic_glink_altmode
+ucsi_glink
+qcom_pmic_tcpm
 EOF
 
 # Configure WCN7850 Bluetooth public address cleanly once firmware download completes
@@ -335,6 +343,8 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
   export DEBIAN_FRONTEND=noninteractive
   apt-get purge -y phosh-core phosh phoc squeekboard || true
   apt-get autoremove -y || true
+  mkdir -p /etc/apt/sources.list.d
+  echo "deb http://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware" > /etc/apt/sources.list.d/trixie-backports.list
   apt-get update
   apt-get install -y --no-install-recommends \
     /tmp/denial-flutter-engine.deb \
@@ -342,7 +352,11 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
     nftables iptables e2fsprogs adb zstd tar rsync \
     polkitd pkexec libpipewire-0.3-0t64 libwayland-server0 \
     xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr \
-    power-profiles-daemon zenity
+    power-profiles-daemon zenity \
+    v4l-utils ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad gstreamer1.0-libav lm-sensors ir-keytable \
+    iio-sensor-proxy
+  apt-get install -y --no-install-recommends -t trixie-backports fastrpc-support
   tar --zstd -xf /tmp/droidloom-runtime.pkg.tar.zst -C / \
     --exclude=.BUILDINFO --exclude=.MTREE --exclude=.PKGINFO --exclude="usr/share/libalpm*"
   ldconfig
