@@ -1,7 +1,7 @@
 From 52fea69e877f1d6df11307044ed6c46f422d9b00 Mon Sep 17 00:00:00 2001
 From: buguj23 <buguj23@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:48:48 +0800
-Subject: [PATCH 3/5] feat(rmx3820): bypass menu in 0ms for OPLUS
+Subject: [PATCH 3/6] feat(rmx3820): bypass menu in 0ms for OPLUS
  charger/recovery/factory modes
 
 Co-Authored-By: Antigravity <noreply@anthropic.com>

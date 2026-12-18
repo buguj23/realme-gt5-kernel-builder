@@ -1,0 +1,79 @@
+From 30fc4f5eb88b5d133f50be995e3a90187c565bee Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:51:59 +0800
+Subject: [PATCH 6/6] fix(rmx3820): stop poking CTL_0_START on DSC OLED and add
+ SPMI key diagnostic
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ boot/vendor/kshim/src/core/main.c | 25 +++++++++++++++++++++++++
+ boot/vendor/kshim/src/dt/splash.c | 10 +++-------
+ 2 files changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/main.c b/boot/vendor/kshim/src/core/main.c
+index 59a5848..125411a 100644
+--- a/boot/vendor/kshim/src/core/main.c
++++ b/boot/vendor/kshim/src/core/main.c
+@@ -44,6 +44,10 @@ static struct kshim_qcom_edl_probe EdlProbe;
+ #include <tb323fu_android_touch.h>
+ #include <initrd.h>
+ #include <qcom_dt.h>
++#if defined(CONFIG_QCOM_KEYS) && CONFIG_QCOM_KEYS
++#include <qcom_keys_fdt.h>
++#include <qcom_key_platform.h>
++#endif
+ #if KSHIM_DIAGNOSTIC_PAD2PRO_SPLASH_SNAPSHOT
+ #include <oneplus_pad2pro_splash_snapshot.h>
+ #endif
+@@ -1224,6 +1228,27 @@ int kshim_main(
+                                     }
+                                     (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-pipes", buf);
+                                 }
++#if defined(CONFIG_QCOM_KEYS) && CONFIG_QCOM_KEYS
++                                {
++                                    QcomKeyDescriptor kd[QCOM_KEYS_MAX];
++                                    size_t kcnt = 0;
++                                    dt_parent_index_begin(runtime_fdt);
++                                    int krc = QcomKeysBuildFromDeviceTree(runtime_fdt, kd, QCOM_KEYS_MAX, &kcnt);
++                                    dt_parent_index_end();
++                                    uint32_t v0 = 0xdead, v1 = 0xdead, v2 = 0xdead;
++                                    int r0 = -9, r1 = -9, r2 = -9;
++                                    if (!krc && kcnt > 0)
++                                        r0 = kshim_qcom_key_read32_status(NULL, kd[0].Base + kd[0].RegisterOffset, &v0);
++                                    if (!krc && kcnt > 1)
++                                        r1 = kshim_qcom_key_read32_status(NULL, kd[1].Base + kd[1].RegisterOffset, &v1);
++                                    if (!krc && kcnt > 2)
++                                        r2 = kshim_qcom_key_read32_status(NULL, kd[2].Base + kd[2].RegisterOffset, &v2);
++                                    snprintf(buf, sizeof(buf),
++                                        "rc=%d cnt=%u k0=%d/%x k1=%d/%x k2=%d/%x",
++                                        krc, (unsigned)kcnt, r0, v0, r1, v1, r2, v2);
++                                    (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-keys", buf);
++                                }
++#endif
+ #if defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE
+                                 bool ufs_id = kshim_ufs_dma_is_identity(&StorageEntrySnapshot, 0x80000000ULL, 0x10000ULL);
+                                 snprintf(buf, sizeof(buf),
+diff --git a/boot/vendor/kshim/src/dt/splash.c b/boot/vendor/kshim/src/dt/splash.c
+index 710ec36..c3a5b00 100644
+--- a/boot/vendor/kshim/src/dt/splash.c
++++ b/boot/vendor/kshim/src/dt/splash.c
+@@ -665,13 +665,9 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+         if (kalama)
+             g_rmx3820_dpu_diag.tb710fu_rc = pstatus;
+         if (pstatus) return pstatus;
+-        if (kalama && kalama_cmd_panel_active(f) &&
+-            (g_rmx3820_dpu_diag.pp_autorefresh[0] & (1u << 31)) == 0u &&
+-            resources.ctl_count > 0 &&
+-            (uint64_t)resources.ctl[0] + 0x20u <= resources.size) {
+-            kshim_fb_set_cmd_trigger((uintptr_t)(resources.base + resources.ctl[0] + 0x1cu));
+-            cmd_trigger_set = true;
+-        }
++        /* SM8550 (DPU 9.x) ABL leaves INTF_TEAR autorefresh active for
++         * cont_splash on Command-Mode DSC OLED panels; manually poking
++         * CTL_0_START collides with in-flight DSC frames and corrupts display. */
+         goto have_scanout;
+     }
+     if (sun_fallback) {
+-- 
+2.56.1
+

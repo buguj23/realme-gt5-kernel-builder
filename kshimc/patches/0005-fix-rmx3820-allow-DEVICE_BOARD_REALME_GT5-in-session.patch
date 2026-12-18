@@ -1,7 +1,7 @@
 From 55b0287ef7e04e723fcb793ada6e10497b225ce3 Mon Sep 17 00:00:00 2001
 From: buguj23 <buguj23@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:59:41 +0800
-Subject: [PATCH 5/5] fix(rmx3820): allow DEVICE_BOARD_REALME_GT5 in session
+Subject: [PATCH 5/6] fix(rmx3820): allow DEVICE_BOARD_REALME_GT5 in session
  settings payload resolver
 
 Co-Authored-By: Antigravity <noreply@anthropic.com>
