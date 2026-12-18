@@ -1,0 +1,191 @@
+From 2dd487e6eaf698d1af8077fb04fa0069d71908c8 Mon Sep 17 00:00:00 2001
+From: buguj <buguj7558@gmail.com>
+Date: Sat, 19 Dec 2026 01:24:21 +0800
+Subject: [PATCH] feat(rmx3820): dynamic Atlas board/SoC branding and DT-driven
+ ui_scratch cacheability
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Replace hardcoded OnePlus Pad 2 Pro / OPD2413 / SM8750 labels in Atlas
+  header and footer with dynamic labels derived from UiInfoValues[0..1]
+  (renders 'realme GT5 · RMX3820 · v...' and 'RMX3820 · SM8550' on RMX3820,
+  while preserving identical text on OPD2413).
+- Store ui_scratch_type in struct kshim_resources and pass it to
+  kshim_mmu_add_region() in start_menu() (matching kShimC4sheng), allowing
+  write-back mapping when not covered by a no-map reservation.
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ boot/vendor/kshim/src/core/platform.c   |  6 ++--
+ boot/vendor/kshim/src/dt/resources.c    | 12 ++++---
+ boot/vendor/kshim/src/include/qcom_dt.h |  1 +
+ boot/vendor/kshim/src/ui/lvgl_port.c    |  3 +-
+ boot/vendor/kshim/src/ui/menu_atlas.h   | 48 +++++++++++++++++++++++--
+ 5 files changed, 59 insertions(+), 11 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/platform.c b/boot/vendor/kshim/src/core/platform.c
+index 8815c07..2fb92cd 100644
+--- a/boot/vendor/kshim/src/core/platform.c
++++ b/boot/vendor/kshim/src/core/platform.c
+@@ -670,11 +670,11 @@ static int start_menu(const void *fdt)
+     }
+ #endif
+ #endif
+-    /* The UI scratch sits in the same no-map display reservation; map it
+-     * non-cacheable before LVGL writes its fonts and background there. */
++    /* Map the UI scratch with the cacheability determined from the DT
++     * reservation (write-back unless covered by a no-map reservation). */
+     if (kshim_mmu_is_enabled() != 0 && r->ui_scratch.size != 0U) {
+         int map_status = kshim_mmu_add_region(r->ui_scratch.base, r->ui_scratch.size,
+-                                   KSHIM_MMU_NORMAL_NC,
++                                   r->ui_scratch_type,
+                                    KSHIM_MMU_READ | KSHIM_MMU_WRITE);
+ #if CONFIG_KSHIM_PAD2PRO_MENU_PREVIEW
+         if (map_status) { UiInit = -31; return -31; }
+diff --git a/boot/vendor/kshim/src/dt/resources.c b/boot/vendor/kshim/src/dt/resources.c
+index 7828cc9..dec68de 100644
+--- a/boot/vendor/kshim/src/dt/resources.c
++++ b/boot/vendor/kshim/src/dt/resources.c
+@@ -155,10 +155,14 @@ static int resources_init_validated(const void *f)
+         resources.ui_scratch = (struct dt_range){CONFIG_KSHIM_UI_SCRATCH_BASE,
+                                                  CONFIG_KSHIM_UI_SCRATCH_SIZE};
+ #endif
+-    if (resources.ui_scratch.size && kshim_resource_map(&resources,
+-            resources.ui_scratch.base, resources.ui_scratch.size,
+-            ui_scratch_type(f, resources.ui_scratch), KSHIM_MMU_READ | KSHIM_MMU_WRITE))
+-        resources.ui_scratch = (struct dt_range){0};
++    resources.ui_scratch_type = KSHIM_MMU_NORMAL_NC;
++    if (resources.ui_scratch.size) {
++        resources.ui_scratch_type = ui_scratch_type(f, resources.ui_scratch);
++        if (kshim_resource_map(&resources,
++                resources.ui_scratch.base, resources.ui_scratch.size,
++                resources.ui_scratch_type, KSHIM_MMU_READ | KSHIM_MMU_WRITE))
++            resources.ui_scratch = (struct dt_range){0};
++    }
+ #endif
+     initialized = true;
+     return 0;
+diff --git a/boot/vendor/kshim/src/include/qcom_dt.h b/boot/vendor/kshim/src/include/qcom_dt.h
+index 22e9ed3..9989f88 100644
+--- a/boot/vendor/kshim/src/include/qcom_dt.h
++++ b/boot/vendor/kshim/src/include/qcom_dt.h
+@@ -26,6 +26,7 @@ struct kshim_resources {
+     /* Free display-reservation memory past the scanout frame (or the
+      * Kconfig test window) for the UI's font and background textures. */
+     struct dt_range ui_scratch;
++    kshim_mmu_memory_type_t ui_scratch_type;
+     kshim_mmu_region_t mappings[KSHIM_RESOURCE_MAX];
+     size_t mapping_count;
+     int spmi_status, touch_status, splash_status;
+diff --git a/boot/vendor/kshim/src/ui/lvgl_port.c b/boot/vendor/kshim/src/ui/lvgl_port.c
+index 7cb41c5..52eb4b5 100644
+--- a/boot/vendor/kshim/src/ui/lvgl_port.c
++++ b/boot/vendor/kshim/src/ui/lvgl_port.c
+@@ -1042,6 +1042,7 @@ void kshim_lvgl_set_info_values(kshim_lvgl_t *Context,
+   if (Context == NULL) return;
+   Context->UiInfoValues = Values;
+   Context->UiInfoCount = Count;
++  if (mAtlasBuilt && Context == mContext) AtlasRefreshBrand();
+ }
+ #endif
+ 
+@@ -1137,7 +1138,7 @@ void kshim_lvgl_deinit(kshim_lvgl_t *Context)
+   lv_deinit();
+ #if defined(CONFIG_KSHIM_UI_ATLAS) && CONFIG_KSHIM_UI_ATLAS
+   mAtlasRoot = mAtlasSidebar = mAtlasContent = mAtlasStatus = NULL;
+-  mAtlasAutoValue = mAtlasLang = mAtlasDebug = NULL;
++  mAtlasAutoValue = mAtlasLang = mAtlasSubtitle = mAtlasFootBoard = mAtlasDebug = NULL;
+   mAtlasBuilt = mAtlasFrameProbe = 0;
+   mAtlasFrameCount = 0;
+ #endif
+diff --git a/boot/vendor/kshim/src/ui/menu_atlas.h b/boot/vendor/kshim/src/ui/menu_atlas.h
+index 50f6647..deb8990 100644
+--- a/boot/vendor/kshim/src/ui/menu_atlas.h
++++ b/boot/vendor/kshim/src/ui/menu_atlas.h
+@@ -29,6 +29,8 @@ static lv_obj_t *mAtlasContent;
+ static lv_obj_t *mAtlasStatus;
+ static lv_obj_t *mAtlasAutoValue;
+ static lv_obj_t *mAtlasLang;
++static lv_obj_t *mAtlasSubtitle;
++static lv_obj_t *mAtlasFootBoard;
+ static lv_obj_t *mAtlasDebug;
+ static const lv_font_t *mAtlasTitleFont;
+ static const lv_font_t *mAtlasNavFont;
+@@ -563,6 +565,43 @@ static void AtlasRefreshStatus(void)
+   lv_label_set_text(mAtlasStatus, Text);
+ }
+ 
++static void AtlasRefreshBrand(void)
++{
++  if (mContext == NULL) return;
++  const char *Board = (mContext->UiInfoValues != NULL && mContext->UiInfoCount >= 1U)
++                      ? mContext->UiInfoValues[0] : NULL;
++  const char *Soc = (mContext->UiInfoValues != NULL && mContext->UiInfoCount >= 2U)
++                    ? mContext->UiInfoValues[1] : NULL;
++  char Sub[128];
++  char Foot[96];
++  if (Board != NULL && Board[0] != '\0') {
++    const char *Lp = strchr(Board, '(');
++    const char *Rp = Lp != NULL ? strchr(Lp + 1, ')') : NULL;
++    if (Lp != NULL && Rp != NULL && Rp > Lp + 1) {
++      size_t NameLen = (size_t)(Lp - Board);
++      while (NameLen > 0U && Board[NameLen - 1U] == ' ') NameLen--;
++      size_t CodeLen = (size_t)(Rp - (Lp + 1));
++      snprintf(Sub, sizeof(Sub), "%.*s \u00b7 %.*s \u00b7 v%s",
++               (int)NameLen, Board, (int)CodeLen, Lp + 1, KSHIM_BUILD_VERSION);
++      if (Soc != NULL && Soc[0] != '\0')
++        snprintf(Foot, sizeof(Foot), "%.*s \u00b7 %s", (int)CodeLen, Lp + 1, Soc);
++      else
++        snprintf(Foot, sizeof(Foot), "%.*s", (int)CodeLen, Lp + 1);
++    } else {
++      snprintf(Sub, sizeof(Sub), "%s \u00b7 v%s", Board, KSHIM_BUILD_VERSION);
++      if (Soc != NULL && Soc[0] != '\0')
++        snprintf(Foot, sizeof(Foot), "%s \u00b7 %s", Board, Soc);
++      else
++        snprintf(Foot, sizeof(Foot), "%s", Board);
++    }
++  } else {
++    snprintf(Sub, sizeof(Sub), "KShimC \u00b7 v%s", KSHIM_BUILD_VERSION);
++    Foot[0] = '\0';
++  }
++  if (mAtlasSubtitle != NULL) lv_label_set_text(mAtlasSubtitle, Sub);
++  if (mAtlasFootBoard != NULL) lv_label_set_text(mAtlasFootBoard, Foot);
++}
++
+ static void AtlasRebuild(size_t Initial)
+ {
+   if (!mAtlasBuilt || mAtlasContent == NULL || mContext == NULL) return;
+@@ -603,6 +642,7 @@ static void AtlasRebuild(size_t Initial)
+       }
+     }
+   }
++  AtlasRefreshBrand();
+   AtlasRefreshStatus();
+   lv_obj_invalidate(lv_screen_active());
+   mAtlasFrameProbe = 1U;
+@@ -669,7 +709,7 @@ static int KshimAtlasInit(void)
+ 
+   mTitle = AtlasText(mAtlasRoot, KSHIM_MENU_TEXT_TITLE("KShimC"), mAtlasTitleFont, ATLAS_TEXT,
+             Margin, Margin / 2, W * 55 / 100, 72);
+-  AtlasText(mAtlasRoot, "OnePlus Pad 2 Pro \u00b7 OPD2413 \u00b7 v" KSHIM_BUILD_VERSION, mAtlasBodyFont,
++  mAtlasSubtitle = AtlasText(mAtlasRoot, "", mAtlasBodyFont,
+             ATLAS_MUTED, Margin, Margin / 2 + 76, W * 55 / 100, 40);
+   mAtlasLang = AtlasText(mAtlasRoot, kshim_menu_text(KSHIM_TEXT_LANGUAGE_STATE),
+                          mAtlasBodyFont, ATLAS_MUTED, W - Margin - 260, Margin / 2 + 34,
+@@ -697,8 +737,10 @@ static int KshimAtlasInit(void)
+                            W * 42 / 100, H - FooterH + 22, W * 40 / 100, 44);
+   if (mAtlasStatus != NULL)
+     lv_obj_set_style_text_align(mAtlasStatus, LV_TEXT_ALIGN_CENTER, 0);
+-  AtlasText(mAtlasRoot, "OPD2413 \u00b7 SM8750", mAtlasBodyFont, ATLAS_MUTED,
+-            W - Margin - 320, H - FooterH + 22, 320, 44);
++  mAtlasFootBoard = AtlasText(mAtlasRoot, "", mAtlasBodyFont, ATLAS_MUTED,
++            W - Margin - 360, H - FooterH + 22, 360, 44);
++  if (mAtlasFootBoard != NULL)
++    lv_obj_set_style_text_align(mAtlasFootBoard, LV_TEXT_ALIGN_RIGHT, 0);
+ 
+ 
+   mAtlasBuilt = 1U;
+-- 
+2.56.1
+
