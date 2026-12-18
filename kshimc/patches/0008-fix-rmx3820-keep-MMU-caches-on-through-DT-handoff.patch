@@ -1,0 +1,79 @@
+From 44b398f5b51e2441dcc5bb293cd562fbe2aa347c Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:28:36 +0800
+Subject: [PATCH] fix(rmx3820): keep MMU/caches on through DT handoff
+
+platform_select's menu exit called kshim_platform_prepare_handoff(), which
+disables the MMU and caches for non-SMP builds before main.c runs the DT
+handoff (dt_memory_apply, initrd/simplefb apply, probe exports, fdt_pack).
+With translation off every libfdt access becomes an uncached Device access;
+real-device timing on RMX3820 shows 8.7s + 12.5s + 12.7s = ~34s.
+
+Split the UI shutdown (touch/LVGL/SMP) from the MMU cleanup: the LVGL menu
+exit now calls kshim_platform_menu_close() only, and the existing final
+kshim_platform_prepare_handoff() in prepare_boot() still cleans the WB
+regions and disables translation right before arm64_boot_linux(). The early
+MMU configuration already maps declared RAM and the packed payload, so the
+handoff runs cached. fastboot -> USB NCM drops from ~47s to 10s.
+---
+ boot/vendor/kshim/src/core/platform.c    | 14 ++++++++++++--
+ boot/vendor/kshim/src/include/platform.h |  4 ++++
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/platform.c b/boot/vendor/kshim/src/core/platform.c
+index ab977d9..8815c07 100644
+--- a/boot/vendor/kshim/src/core/platform.c
++++ b/boot/vendor/kshim/src/core/platform.c
+@@ -739,7 +739,7 @@ static void menu_frame(void)
+ #endif
+ }
+ #endif
+-int kshim_platform_prepare_handoff(void)
++int kshim_platform_menu_close(void)
+ {
+ #if CONFIG_KSHIM_FRAMEBUFFER && CONFIG_KSHIM_LVGL
+ #if CONFIG_KSHIM_TOUCH
+@@ -751,6 +751,12 @@ int kshim_platform_prepare_handoff(void)
+     if (kshim_lvgl_os_prepare_shutdown()) return -2;
+ #endif
+ #endif
++    return 0;
++}
++int kshim_platform_prepare_handoff(void)
++{
++    int status = kshim_platform_menu_close();
++    if (status) return status;
+ #if CONFIG_KSHIM_SMP
+     if (SmpInitialized) {
+         if (kshim_smp_prepare_handoff(KSHIM_SMP_DEFAULT_TIMEOUT_US)) return -2;
+@@ -2722,7 +2728,11 @@ static int platform_select(uint64_t fdt, const char *const *names,
+             ui_probe_report((void *)(uintptr_t)fdt, close, *selected, info);
+             return close ? -2 : 0;
+ #else
+-            return kshim_platform_prepare_handoff() ? -2 : 0;
++            /* Keep the MMU and caches on across the DT handoff; the final
++             * kshim_platform_prepare_handoff() cleans and disables translation
++             * right before the payload jump. libfdt on uncached memory costs
++             * tens of seconds on this platform. */
++            return kshim_platform_menu_close() ? -2 : 0;
+ #endif
+         }
+     }
+diff --git a/boot/vendor/kshim/src/include/platform.h b/boot/vendor/kshim/src/include/platform.h
+index 4423a7f..323ffe8 100644
+--- a/boot/vendor/kshim/src/include/platform.h
++++ b/boot/vendor/kshim/src/include/platform.h
+@@ -67,6 +67,10 @@ int kshim_platform_select_localized_settings(uint64_t fdt, const char *const *na
+                                              uint32_t timeout_ms,
+                                              uint64_t advanced_mask, size_t *selected);
+ int kshim_platform_prepare_handoff(void);
++/* Tear down touch/LVGL/SMP after the menu but keep the MMU and caches on for
++ * the DT handoff; kshim_platform_prepare_handoff() cleans and disables
++ * translation before the payload jump. */
++int kshim_platform_menu_close(void);
+ /* Diagnostic: format the boot-menu key register monitor statistics. */
+ size_t kshim_platform_keymon_report(char *Out, size_t Capacity);
+ 
+-- 
+2.56.1
+
