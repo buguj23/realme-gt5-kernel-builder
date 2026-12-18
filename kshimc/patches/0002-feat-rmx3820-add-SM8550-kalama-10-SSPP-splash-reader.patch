@@ -1,0 +1,350 @@
+From 75551ef132aa187e0e1f29e02de1e8b133d97a28 Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:48:19 +0800
+Subject: [PATCH 2/4] feat(rmx3820): add SM8550 kalama 10-SSPP splash reader,
+ command-mode sync, and DPU/UFS diagnostics
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ boot/vendor/kshim/src/core/main.c           |  59 +++++++++++
+ boot/vendor/kshim/src/dt/splash.c           | 102 ++++++++++++++++++--
+ boot/vendor/kshim/src/include/framebuffer.h |   6 ++
+ boot/vendor/kshim/src/include/qcom_dt.h     |  18 ++++
+ boot/vendor/kshim/src/ui/framebuffer.c      |  24 +++++
+ boot/vendor/kshim/src/ui/lvgl_port.c        |   4 +-
+ 6 files changed, 205 insertions(+), 8 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/main.c b/boot/vendor/kshim/src/core/main.c
+index 5332bed..3728897 100644
+--- a/boot/vendor/kshim/src/core/main.c
++++ b/boot/vendor/kshim/src/core/main.c
+@@ -18,6 +18,7 @@
+ #if defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE
+ #include <storage_probe_io.h>
+ #include <storage_probe_export.h>
++#include <storage_ufs_dma.h>
+ static struct storage_probe_snapshot StorageEntrySnapshot;
+ const struct storage_probe_snapshot *storage_probe_entry_snapshot(void)
+ {
+@@ -1086,6 +1087,64 @@ int kshim_main(
+                     if (status == 0) {
+                         /* Re-pack the modified DT, then validate the result. */
+                         (void)kshim_boot_metrics_export(blob);
++                        if (device_info.board == DEVICE_BOARD_REALME_GT5 &&
++                            fdt_open_into(blob, blob, sizeof(HandoffDtb)) == 0) {
++                            int chosen = fdt_path_offset(blob, "/chosen");
++                            if (chosen >= 0) {
++                                struct kshim_resources *rr = kshim_resources_get();
++                                const struct kshim_rmx3820_dpu_diag *dd = kshim_rmx3820_dpu_diag_get();
++                                char buf[512];
++                                snprintf(buf, sizeof(buf),
++                                    "b=%u s=%u ram=%llu spl=%d fb=%llx %ux%u st=%u fmt=%u spmi=%d/%u trig=%llx",
++                                    (unsigned)device_info.board, (unsigned)device_info.soc,
++                                    (unsigned long long)device_info.dt_reported_ram_bytes,
++                                    rr ? rr->splash_status : -99,
++                                    (unsigned long long)(rr ? rr->framebuffer.render_address : 0ULL),
++                                    rr ? (unsigned)rr->framebuffer.width : 0u,
++                                    rr ? (unsigned)rr->framebuffer.height : 0u,
++                                    rr ? (unsigned)rr->framebuffer.stride : 0u,
++                                    rr ? (unsigned)rr->framebuffer.format : 0u,
++                                    rr ? rr->spmi_status : -99,
++                                    rr ? rr->spmi_count : 0u,
++                                    (unsigned long long)kshim_fb_get_cmd_trigger());
++                                (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-diag", buf);
++                                if (dd && dd->captured) {
++                                    snprintf(buf, sizeof(buf),
++                                        "rc=%d act=%x top=%x fl=%x st=%x l0=%x l1=%x e0=%x e1=%x e20=%x e21=%x lm0=%x/%x lm1=%x/%x pp0=%x/%x pp1=%x/%x np=%u",
++                                        dd->tb710fu_rc, dd->ctl0_act, dd->ctl0_top, dd->ctl0_flush,
++                                        dd->ctl0_start, dd->ctl0_l0, dd->ctl0_l1, dd->ctl0_e0,
++                                        dd->ctl0_e1, dd->ctl0_e20, dd->ctl0_e21,
++                                        dd->lm_op[0], dd->lm_out[0], dd->lm_op[1], dd->lm_out[1],
++                                        dd->pp_tear[0], dd->pp_autorefresh[0],
++                                        dd->pp_tear[1], dd->pp_autorefresh[1], dd->active_pipes);
++                                    (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-dpu", buf);
++                                    size_t pos = 0;
++                                    buf[0] = '\0';
++                                    for (unsigned pi = 0; pi < dd->active_pipes && pos + 1 < sizeof(buf); ++pi) {
++                                        const struct kshim_rmx3820_pipe_diag *p = &dd->pipes[pi];
++                                        int wn = snprintf(buf + pos, sizeof(buf) - pos,
++                                            "p%u:src=%x xy=%x out=%x oxy=%x a=%x st=%x fmt=%x unp=%x op=%x r=%x; ",
++                                            (unsigned)p->idx, p->src, p->xy, p->out, p->out_xy,
++                                            p->addr, p->stride, p->format, p->unpack, p->op, p->rect);
++                                        if (wn <= 0 || (size_t)wn >= sizeof(buf) - pos) break;
++                                        pos += (size_t)wn;
++                                    }
++                                    (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-pipes", buf);
++                                }
++#if defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE
++                                bool ufs_id = kshim_ufs_dma_is_identity(&StorageEntrySnapshot, 0x80000000ULL, 0x10000ULL);
++                                snprintf(buf, sizeof(buf),
++                                    "st=%d valid=%x streams=%u/%u/%u id=%u",
++                                    (int)StorageEntrySnapshot.status,
++                                    (unsigned)StorageEntrySnapshot.valid,
++                                    (unsigned)StorageEntrySnapshot.stream_count,
++                                    (unsigned)StorageEntrySnapshot.streams_scanned,
++                                    (unsigned)StorageEntrySnapshot.matching_streams,
++                                    ufs_id ? 1u : 0u);
++                                (void)fdt_setprop_string(blob, chosen, "kshim,rmx3820-ufs", buf);
++#endif
++                            }
++                        }
+ #if defined(CONFIG_KSHIM_STORAGE_ENTRY_PROBE) && CONFIG_KSHIM_STORAGE_ENTRY_PROBE
+                         /* Failure to fit diagnostics must not stop payload boot. */
+                         if (fdt_open_into(blob, blob, sizeof(HandoffDtb)) == 0) {
+diff --git a/boot/vendor/kshim/src/dt/splash.c b/boot/vendor/kshim/src/dt/splash.c
+index fc373e0..710ec36 100644
+--- a/boot/vendor/kshim/src/dt/splash.c
++++ b/boot/vendor/kshim/src/dt/splash.c
+@@ -404,6 +404,77 @@ static int tb710fu_splash_read(const struct CrSplashResources *r, const struct C
+                            .height = h, .stride = stride, .format = fmt};
+     return 0;
+ }
++static struct kshim_rmx3820_dpu_diag g_rmx3820_dpu_diag;
++
++const struct kshim_rmx3820_dpu_diag *kshim_rmx3820_dpu_diag_get(void)
++{
++    return &g_rmx3820_dpu_diag;
++}
++
++static uint32_t rmx3820_safe_rd(const struct CrSplashResources *r,
++                                const struct CrIo *io, uint32_t off)
++{
++    if (!io || !io->read32 || (off & 3u) || (uint64_t)off + 4u > r->size)
++        return 0u;
++    return io->read32(io->context, (uintptr_t)(r->base + off));
++}
++
++static void rmx3820_dpu_diag_capture(const void *f, int sde,
++                                     const struct CrSplashResources *r,
++                                     const struct CrIo *io)
++{
++    memset(&g_rmx3820_dpu_diag, 0, sizeof(g_rmx3820_dpu_diag));
++    if (!r || !io || !io->read32 || !r->base || !r->size || r->ctl_count < 1)
++        return;
++    uint32_t c0 = r->ctl[0];
++    g_rmx3820_dpu_diag.ctl0_l0 = rmx3820_safe_rd(r, io, c0 + 0x00u);
++    g_rmx3820_dpu_diag.ctl0_l1 = rmx3820_safe_rd(r, io, c0 + 0x04u);
++    g_rmx3820_dpu_diag.ctl0_top = rmx3820_safe_rd(r, io, c0 + 0x14u);
++    g_rmx3820_dpu_diag.ctl0_flush = rmx3820_safe_rd(r, io, c0 + 0x18u);
++    g_rmx3820_dpu_diag.ctl0_start = rmx3820_safe_rd(r, io, c0 + 0x1cu);
++    g_rmx3820_dpu_diag.ctl0_e0 = rmx3820_safe_rd(r, io, c0 + 0x40u);
++    g_rmx3820_dpu_diag.ctl0_e1 = rmx3820_safe_rd(r, io, c0 + 0x44u);
++    g_rmx3820_dpu_diag.ctl0_e20 = rmx3820_safe_rd(r, io, c0 + 0x70u);
++    g_rmx3820_dpu_diag.ctl0_e21 = rmx3820_safe_rd(r, io, c0 + 0x74u);
++    g_rmx3820_dpu_diag.ctl0_act = rmx3820_safe_rd(r, io, c0 + 0xf4u);
++    for (unsigned m = 0; m < 2u && m < r->mixer_count; ++m) {
++        g_rmx3820_dpu_diag.lm_op[m] = rmx3820_safe_rd(r, io, r->mixer[m]);
++        g_rmx3820_dpu_diag.lm_out[m] = rmx3820_safe_rd(r, io, r->mixer[m] + 4u);
++    }
++    uint32_t pps[8];
++    int pp_n = offsets(f, sde, "qcom,sde-pp-off", pps, 8);
++    for (int i = 0; i < 2 && i < pp_n; ++i) {
++        g_rmx3820_dpu_diag.pp_tear[i] = rmx3820_safe_rd(r, io, pps[i] + 0x00u);
++        g_rmx3820_dpu_diag.pp_autorefresh[i] = rmx3820_safe_rd(r, io, pps[i] + 0x30u);
++    }
++    for (unsigned p = 0; p < r->pipe_count && g_rmx3820_dpu_diag.active_pipes < 4u; ++p) {
++        uint32_t b = r->pipe[p];
++        uint32_t src = rmx3820_safe_rd(r, io, b + 0x00u);
++        uint32_t addr = rmx3820_safe_rd(r, io, b + 0x14u);
++        if (!src && !addr) continue;
++        struct kshim_rmx3820_pipe_diag *d = &g_rmx3820_dpu_diag.pipes[g_rmx3820_dpu_diag.active_pipes++];
++        d->idx = (uint8_t)p;
++        d->src = src;
++        d->xy = rmx3820_safe_rd(r, io, b + 0x08u);
++        d->out = rmx3820_safe_rd(r, io, b + 0x0cu);
++        d->out_xy = rmx3820_safe_rd(r, io, b + 0x10u);
++        d->addr = addr;
++        d->stride = rmx3820_safe_rd(r, io, b + 0x24u);
++        d->format = rmx3820_safe_rd(r, io, b + 0x30u);
++        d->unpack = rmx3820_safe_rd(r, io, b + 0x34u);
++        d->op = rmx3820_safe_rd(r, io, b + 0x38u);
++        d->rect = rmx3820_safe_rd(r, io, b + 0x170u);
++    }
++    g_rmx3820_dpu_diag.captured = true;
++}
++
++static bool kalama_cmd_panel_active(const void *f)
++{
++    int chosen = fdt_path_offset(f, "/chosen");
++    const char *args = chosen >= 0 ? dt_string(f, chosen, "bootargs") : NULL;
++    return args != NULL && strstr(args, "_cmd:") != NULL;
++}
++
+ static bool pad2pro_display_reference(const void *f)
+ {
+     const char *model = dt_string(f, 0, "model");
+@@ -446,10 +517,15 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+     int root_compatible_count = fdt_stringlist_count(f, 0, "compatible");
+     bool root_has_sunp = root_compatible_count > 0 &&
+         fdt_stringlist_search(f, 0, "compatible", "qcom,sunp") >= 0;
+-    /* TB710FU: SM8650 (DPU 10, legacy CTL layer routing) lists 10 SSPPs and
+-     * 10 mixer slots (6 real + 0xf0f dummies) in its downstream SDE node. */
++    /* TB710FU: SM8650 (DPU 10) and Kalama: SM8550 (DPU 9, legacy CTL layer
++     * routing) both list 10 SSPPs and 6 real + trailing 0xf0f dummy mixer
++     * slots in their downstream SDE node. */
+     bool pineapple = root_compatible_count > 0 &&
+         fdt_stringlist_search(f, 0, "compatible", "qcom,pineapple") >= 0;
++    bool kalama = root_compatible_count > 0 &&
++        fdt_stringlist_search(f, 0, "compatible", "qcom,kalama") >= 0;
++    bool cmd_trigger_set = false;
++    kshim_fb_set_cmd_trigger(0U);
+ #if KSHIM_DIAGNOSTIC_RESOURCES_ONLY
+     g_kshim_splash_trace.root_compatible_count = root_compatible_count;
+     g_kshim_splash_trace.root_has_sunp = root_has_sunp;
+@@ -513,7 +589,7 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+     resources.lm_source_select = lm_source_select;
+     resources.sspp_rec_separated = canoe;
+     int pipes = offsets(f, sde, "qcom,sde-sspp-off", resources.pipe,
+-                        (lm_source_select || pineapple) ? 10 : 8);
++                        (lm_source_select || pineapple || kalama) ? 10 : 8);
+     int ctls = offsets(f, sde, "qcom,sde-ctl-off", resources.ctl, 8);
+ #if KSHIM_DIAGNOSTIC_RESOURCES_ONLY
+     /* Stage 6: mixer offset parsing/compaction. */
+@@ -535,7 +611,7 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+             ++count;
+         }
+         if (count < 1) return -1;
+-    } else if (pineapple) {
++    } else if (pineapple || kalama) {
+         /* Keep only the leading real LMs (CTL layer index == LM index). */
+         raw_n = offsets(f, sde, "qcom,sde-mixer-off", raw, 12);
+         count = 0;
+@@ -570,7 +646,7 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+     /* Stage 9: SSPP type table. */
+     g_kshim_splash_trace.dt_stage = 9;
+ #endif
+-    unsigned vig = 0, dma = 0, dma_max = (lm_source_select || pineapple) ? 6 : 4;
++    unsigned vig = 0, dma = 0, dma_max = (lm_source_select || pineapple || kalama) ? 6 : 4;
+     int types = fdt_stringlist_count(f, sde, "qcom,sde-sspp-type");
+     for (int i = 0; i < pipes; ++i) {
+         int len;
+@@ -581,10 +657,21 @@ int kshim_dt_splash(const void *f, const struct CrIo *io,
+         else return -1;
+     }
+     struct CrSplash scanout;
+-    if (pineapple && !lm_source_select) {
++    if ((pineapple || kalama) && !lm_source_select) {
+         resources.pipe_count = pipes;
++        if (kalama)
++            rmx3820_dpu_diag_capture(f, sde, &resources, io);
+         int pstatus = tb710fu_splash_read(&resources, io, &scanout);
++        if (kalama)
++            g_rmx3820_dpu_diag.tb710fu_rc = pstatus;
+         if (pstatus) return pstatus;
++        if (kalama && kalama_cmd_panel_active(f) &&
++            (g_rmx3820_dpu_diag.pp_autorefresh[0] & (1u << 31)) == 0u &&
++            resources.ctl_count > 0 &&
++            (uint64_t)resources.ctl[0] + 0x20u <= resources.size) {
++            kshim_fb_set_cmd_trigger((uintptr_t)(resources.base + resources.ctl[0] + 0x1cu));
++            cmd_trigger_set = true;
++        }
+         goto have_scanout;
+     }
+     if (sun_fallback) {
+@@ -649,6 +736,7 @@ have_scanout:;
+         .format = formats[scanout.format], .buffer_size = scanout.size,
+         .bpp = scanout.format == CR_SPLASH_RGB565 ? 16 : 32,
+         .foreground = UINT32_MAX, .background = scanout.format == CR_SPLASH_RGB565 ? 0 : 0xff000000};
+-    *mmio = (kshim_mmu_region_t){reg.base, reg.size, KSHIM_MMU_DEVICE, KSHIM_MMU_READ};
++    *mmio = (kshim_mmu_region_t){reg.base, reg.size, KSHIM_MMU_DEVICE,
++        cmd_trigger_set ? (KSHIM_MMU_READ | KSHIM_MMU_WRITE) : KSHIM_MMU_READ};
+     return 0;
+ }
+diff --git a/boot/vendor/kshim/src/include/framebuffer.h b/boot/vendor/kshim/src/include/framebuffer.h
+index e5172ec..128e1c2 100644
+--- a/boot/vendor/kshim/src/include/framebuffer.h
++++ b/boot/vendor/kshim/src/include/framebuffer.h
+@@ -184,3 +184,9 @@ int kshim_fb_blit_argb8888_rotated(
+ 
+ /* Make framebuffer writes visible before handing the surface to a display. */
+ void kshim_fb_sync(void);
++
++/* Optional DSI Command-Mode software frame trigger (DPU CTL_x_START).
++ * Zero disables the trigger (default for Video-Mode panels or auto-refresh). */
++void kshim_fb_set_cmd_trigger(uintptr_t ctl_start_addr);
++uintptr_t kshim_fb_get_cmd_trigger(void);
++void kshim_fb_commit_frame(void);
+diff --git a/boot/vendor/kshim/src/include/qcom_dt.h b/boot/vendor/kshim/src/include/qcom_dt.h
+index 0787ab6..5972582 100644
+--- a/boot/vendor/kshim/src/include/qcom_dt.h
++++ b/boot/vendor/kshim/src/include/qcom_dt.h
+@@ -79,3 +79,21 @@ const struct kshim_splash_snapshot *kshim_splash_snapshot_get(void);
+ void kshim_splash_snapshot_capture(const struct CrSplashResources *r, const struct CrIo *io);
+ 
+ int kshim_splash_snapshot_report(const struct kshim_splash_snapshot *s, unsigned slot, char *out, size_t capacity);
++
++struct kshim_rmx3820_pipe_diag {
++	uint8_t idx;
++	uint32_t src, xy, out, out_xy, addr, stride, format, unpack, op, rect;
++};
++
++struct kshim_rmx3820_dpu_diag {
++	bool captured;
++	int tb710fu_rc;
++	uint32_t ctl0_act, ctl0_top, ctl0_flush, ctl0_start;
++	uint32_t ctl0_l0, ctl0_l1, ctl0_e0, ctl0_e1, ctl0_e20, ctl0_e21;
++	uint32_t lm_op[2], lm_out[2];
++	uint32_t pp_tear[2], pp_autorefresh[2];
++	unsigned active_pipes;
++	struct kshim_rmx3820_pipe_diag pipes[4];
++};
++
++const struct kshim_rmx3820_dpu_diag *kshim_rmx3820_dpu_diag_get(void);
+diff --git a/boot/vendor/kshim/src/ui/framebuffer.c b/boot/vendor/kshim/src/ui/framebuffer.c
+index 936e17e..1ccbc2b 100644
+--- a/boot/vendor/kshim/src/ui/framebuffer.c
++++ b/boot/vendor/kshim/src/ui/framebuffer.c
+@@ -778,6 +778,18 @@ int kshim_fb_blit_argb8888_rotated(kshim_framebuffer_t *framebuffer,
+     return KSHIM_FB_OK;
+ }
+ 
++static uintptr_t g_cmd_ctl_start_addr;
++
++void kshim_fb_set_cmd_trigger(uintptr_t ctl_start_addr)
++{
++    g_cmd_ctl_start_addr = ctl_start_addr;
++}
++
++uintptr_t kshim_fb_get_cmd_trigger(void)
++{
++    return g_cmd_ctl_start_addr;
++}
++
+ void kshim_fb_sync(void)
+ {
+ #if defined(__aarch64__)
+@@ -786,3 +798,15 @@ void kshim_fb_sync(void)
+     __sync_synchronize();
+ #endif
+ }
++
++void kshim_fb_commit_frame(void)
++{
++    kshim_fb_sync();
++#if defined(__aarch64__)
++    if (g_cmd_ctl_start_addr != 0U) {
++        volatile uint32_t *ctl_start = (volatile uint32_t *)g_cmd_ctl_start_addr;
++        *ctl_start = 1U;
++        __asm__ volatile("dsb sy" ::: "memory");
++    }
++#endif
++}
+diff --git a/boot/vendor/kshim/src/ui/lvgl_port.c b/boot/vendor/kshim/src/ui/lvgl_port.c
+index 09ba835..7cb41c5 100644
+--- a/boot/vendor/kshim/src/ui/lvgl_port.c
++++ b/boot/vendor/kshim/src/ui/lvgl_port.c
+@@ -139,8 +139,10 @@ static void KshimLvglFlush(lv_display_t *Display, const lv_area_t *Area,
+       (uint32_t)Width, (uint32_t)Height, (const uint32_t *)(const void *)Pixels,
+       SourceStride, mContext->Rotation);
+   kshim_fb_sync();
+-  if (lv_display_flush_is_last(Display))
++  if (lv_display_flush_is_last(Display)) {
++    kshim_fb_commit_frame();
+     kshim_boot_metrics_record_once(KSHIM_BOOT_STAGE_FIRST_FRAME);
++  }
+   lv_display_flush_ready(Display);
+ }
+ 
+-- 
+2.56.1
+

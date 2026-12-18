@@ -1,0 +1,344 @@
+From e0eb32d749d12bbf105980e3bc9eda77dd19bfdf Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:46:58 +0800
+Subject: [PATCH 1/4] feat(rmx3820): add realme GT5 (RMX3820 / SM8550) board,
+ SoC, and ARMADA_BOOT UFS/ext4 support
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ .../kshim/src/arch/arm64/boot_files_storage.c | 13 +++--
+ .../kshim/src/arch/arm64/storage_probe_io.c   |  3 +-
+ .../vendor/kshim/src/core/boot_files_config.c |  2 +-
+ boot/vendor/kshim/src/core/boot_settings.c    |  1 +
+ boot/vendor/kshim/src/core/main.c             | 12 ++--
+ boot/vendor/kshim/src/core/platform.c         |  4 ++
+ boot/vendor/kshim/src/drivers/storage_probe.c |  3 +-
+ .../kshim/src/drivers/storage_ufs_dma.c       |  3 +-
+ boot/vendor/kshim/src/dt/boot_files.c         | 10 +++-
+ boot/vendor/kshim/src/dt/device_info.c        | 57 ++++++++++++++++---
+ boot/vendor/kshim/src/include/device_info.h   |  2 +
+ 11 files changed, 86 insertions(+), 24 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/arch/arm64/boot_files_storage.c b/boot/vendor/kshim/src/arch/arm64/boot_files_storage.c
+index 590a731..2e464d0 100644
+--- a/boot/vendor/kshim/src/arch/arm64/boot_files_storage.c
++++ b/boot/vendor/kshim/src/arch/arm64/boot_files_storage.c
+@@ -31,12 +31,15 @@ static const struct kshim_ufs_ops ops = {
+ };
+ /* Prove the documented board windows from the incoming, validated DT before
+  * native helpers use the fixed MMIO whitelist. Do not infer them from a menu. */
+-static int profile(const void *fdt)
++static int profile(const void *fdt, enum device_board *board_out)
+ {
+     struct device_info info; struct dt_range r;
+     device_info_read(fdt,&info);
+-    if (info.board != DEVICE_BOARD_ONEPLUS_PAD2PRO) return KSHIM_STORAGE_UNSUPPORTED;
++    if (info.board != DEVICE_BOARD_ONEPLUS_PAD2PRO &&
++        info.board != DEVICE_BOARD_REALME_GT5)
++        return KSHIM_STORAGE_UNSUPPORTED;
+     int ufs = fdt_node_offset_by_compatible(fdt,-1,"qcom,sm8750-ufshc");
++    if (ufs < 0) ufs = fdt_node_offset_by_compatible(fdt,-1,"qcom,sm8550-ufshc");
+     if (ufs < 0) ufs = fdt_node_offset_by_compatible(fdt,-1,"qcom,ufshc");
+     if (ufs < 0 || dt_reg(fdt,ufs,0,&r) || r.base != 0x1d84000 || r.size != 0x3000)
+         return KSHIM_STORAGE_UNSUPPORTED;
+@@ -46,6 +49,7 @@ static int profile(const void *fdt)
+     int smmu = fdt_node_offset_by_phandle(fdt,fdt32_to_cpu(iommu[0]));
+     if (smmu < 0 || dt_reg(fdt,smmu,0,&r) || r.base != 0x15000000 || r.size != 0x100000)
+         return KSHIM_STORAGE_UNSUPPORTED;
++    if (board_out) *board_out = info.board;
+     return 0;
+ }
+ int kshim_boot_storage_close(void)
+@@ -79,15 +83,16 @@ int kshim_boot_storage_open_rw(const void *fdt, struct kshim_ext4 **out, bool al
+     *out = NULL;
+     detail[0] = 0;
+     if (host.owned || restore_failed) return KSHIM_UFS_QUARANTINED;
++    enum device_board board = DEVICE_BOARD_UNKNOWN;
+     stage = "profile";
+-    int rc = profile(fdt);
++    int rc = profile(fdt, &board);
+     if (rc) return rc;
+     if (!arm64_read_cntfrq()) return KSHIM_STORAGE_UNSUPPORTED;
+     stage = "CPU mapping";
+     rc = storage_ufs_native_dma_address(arena,sizeof(arena),&physical);
+     if (rc) return rc;
+     stage = "SMMU";
+-    storage_probe_native_capture(DEVICE_BOARD_ONEPLUS_PAD2PRO,&snapshot);
++    storage_probe_native_capture(board,&snapshot);
+     if (!kshim_ufs_dma_is_identity(&snapshot,physical,sizeof(arena))) return KSHIM_UFS_UNSUPPORTED;
+     stage = "claim";
+     rc = kshim_ufs_claim(&host,&ops,arena,sizeof(arena),physical);
+diff --git a/boot/vendor/kshim/src/arch/arm64/storage_probe_io.c b/boot/vendor/kshim/src/arch/arm64/storage_probe_io.c
+index 5cbdf74..49c4be9 100644
+--- a/boot/vendor/kshim/src/arch/arm64/storage_probe_io.c
++++ b/boot/vendor/kshim/src/arch/arm64/storage_probe_io.c
+@@ -62,7 +62,8 @@ void storage_probe_native_capture(enum device_board actual_board,
+                                    struct storage_probe_snapshot *out)
+ {
+     if (!out) return;
+-    if (actual_board != DEVICE_BOARD_TB323FU && actual_board != DEVICE_BOARD_TB322FC && actual_board != DEVICE_BOARD_ONEPLUS_PAD2PRO) {
++    if (actual_board != DEVICE_BOARD_TB323FU && actual_board != DEVICE_BOARD_TB322FC &&
++        actual_board != DEVICE_BOARD_ONEPLUS_PAD2PRO && actual_board != DEVICE_BOARD_REALME_GT5) {
+         (void)storage_probe_collect(actual_board, storage_probe_native_read32, NULL, out);
+         return;
+     }
+diff --git a/boot/vendor/kshim/src/core/boot_files_config.c b/boot/vendor/kshim/src/core/boot_files_config.c
+index c7ec230..76a4ee6 100644
+--- a/boot/vendor/kshim/src/core/boot_files_config.c
++++ b/boot/vendor/kshim/src/core/boot_files_config.c
+@@ -178,7 +178,7 @@ int kshim_boot_parse_manifest(char *text, struct kshim_boot_entry *out)
+         copy(out->title,sizeof(out->title),get(p,n,"title")) ||
+         copy(out->release,sizeof(out->release),get(p,n,"kernel_release")) ||
+         copy(out->device,sizeof(out->device),get(p,n,"device")) ||
+-        strcmp(out->device,"oneplus,opd2413") ||
++        (strcmp(out->device,"oneplus,opd2413") && strcmp(out->device,"realme,rmx3820")) ||
+         copy(out->cmdline,sizeof(out->cmdline),get(p,n,"cmdline")) ||
+         file_fields(p,n,"image",&out->image) || file_fields(p,n,"dtb",&out->dtb) ||
+         !get(p,n,"initrd")) return KSHIM_STORAGE_FORMAT;
+diff --git a/boot/vendor/kshim/src/core/boot_settings.c b/boot/vendor/kshim/src/core/boot_settings.c
+index 7416ca9..57408e2 100644
+--- a/boot/vendor/kshim/src/core/boot_settings.c
++++ b/boot/vendor/kshim/src/core/boot_settings.c
+@@ -53,6 +53,7 @@ static bool detected_valid(enum device_board board)
+     case DEVICE_BOARD_TB322FC:
+     case DEVICE_BOARD_TB323FU:
+     case DEVICE_BOARD_ONEPLUS_PAD2PRO:
++    case DEVICE_BOARD_REALME_GT5:
+         return true;
+     default:
+         return false;
+diff --git a/boot/vendor/kshim/src/core/main.c b/boot/vendor/kshim/src/core/main.c
+index 137b646..5332bed 100644
+--- a/boot/vendor/kshim/src/core/main.c
++++ b/boot/vendor/kshim/src/core/main.c
+@@ -366,13 +366,15 @@ static uint32_t select_image(const MANIFEST_VIEW *view, uint64_t fdt, uint64_t l
+         ++count;
+     }
+ #if defined(CONFIG_KSHIM_EXT4_BOOT) && CONFIG_KSHIM_EXT4_BOOT
+-    if (info && info->board == DEVICE_BOARD_ONEPLUS_PAD2PRO && count < MANIFEST_MAX_ENTRIES) {
++    if (info && (info->board == DEVICE_BOARD_ONEPLUS_PAD2PRO ||
++                 info->board == DEVICE_BOARD_REALME_GT5) &&
++        count < MANIFEST_MAX_ENTRIES) {
+         indexes[count] = UINT32_MAX;
+         names[count] = "Linux (ext4 /boot)";
+         descriptions[count] = "Load configured systems and versions";
+         roles[count] = KSHIM_MENU_ROLE_UNKNOWN;
+ #if defined(CONFIG_KSHIM_MENU_SESSION_SETTINGS) && CONFIG_KSHIM_MENU_SESSION_SETTINGS
+-        payload_boards[count] = DEVICE_BOARD_ONEPLUS_PAD2PRO;
++        payload_boards[count] = info->board;
+ #endif
+         ++count;
+     }
+@@ -893,7 +895,8 @@ int kshim_main(
+         kshim_platform_bind_settings(storage_settings_native_session());
+ #endif
+ #if defined(CONFIG_KSHIM_EXT4_BOOT) && CONFIG_KSHIM_EXT4_BOOT
+-        if (device_info.board == DEVICE_BOARD_ONEPLUS_PAD2PRO) {
++        if (device_info.board == DEVICE_BOARD_ONEPLUS_PAD2PRO ||
++            device_info.board == DEVICE_BOARD_REALME_GT5) {
+             (void)kshim_boot_state_load((const void *)(uintptr_t)device_tree_address);
+             if (!kshim_boot_state_handoff_safe()) {
+                 __asm__ volatile("msr daifset, #0xf" ::: "memory");
+@@ -927,7 +930,8 @@ int kshim_main(
+             selected_index = select_image(&view,device_tree_address,linux_base,
+                                             &device_info,&boot_target,0);
+         }
+-        if (device_info.board == DEVICE_BOARD_ONEPLUS_PAD2PRO) {
++        if (device_info.board == DEVICE_BOARD_ONEPLUS_PAD2PRO ||
++            device_info.board == DEVICE_BOARD_REALME_GT5) {
+             if (boot_target == 1u) {
+                 (void)kshim_boot_state_note_boot((const void *)(uintptr_t)device_tree_address,
+                                                  KSHIM_EXT_LAST_ANDROID, NULL, NULL);
+diff --git a/boot/vendor/kshim/src/core/platform.c b/boot/vendor/kshim/src/core/platform.c
+index c2a4382..aeaa65a 100644
+--- a/boot/vendor/kshim/src/core/platform.c
++++ b/boot/vendor/kshim/src/core/platform.c
+@@ -1007,8 +1007,10 @@ static int menu_fill_device_info(struct menu_selection *menu)
+              info->board == DEVICE_BOARD_TB322FC ? "TB322FC" :
+              info->board == DEVICE_BOARD_TB323FU ? "TB323FU" :
+              info->board == DEVICE_BOARD_ONEPLUS_PAD2PRO ? "OnePlus Pad 2 Pro (OPD2413)" :
++             info->board == DEVICE_BOARD_REALME_GT5 ? "realme GT5 (RMX3820)" :
+              kshim_menu_text(KSHIM_TEXT_UNKNOWN));
+     snprintf(menu->info_values[1], sizeof(menu->info_values[1]), "%s",
++             info->soc == DEVICE_SOC_SM8550 ? "SM8550" :
+              info->soc == DEVICE_SOC_SM8750 ? "SM8750" :
+              info->soc == DEVICE_SOC_SM8850 ? "SM8850" :
+              kshim_menu_text(KSHIM_TEXT_UNKNOWN));
+@@ -1149,6 +1151,7 @@ static const char *settings_board_name(enum device_board board)
+     if (board == DEVICE_BOARD_TB322FC) return kshim_menu_text(KSHIM_TEXT_BOARD_TB322FC_NAME);
+     if (board == DEVICE_BOARD_TB323FU) return kshim_menu_text(KSHIM_TEXT_BOARD_TB323FU_NAME);
+     if (board == DEVICE_BOARD_ONEPLUS_PAD2PRO) return "OnePlus Pad 2 Pro";
++    if (board == DEVICE_BOARD_REALME_GT5) return "realme GT5";
+     return kshim_menu_text(KSHIM_TEXT_UNKNOWN);
+ }
+ /* Localized platform code for a board. */
+@@ -1157,6 +1160,7 @@ static const char *settings_board_code(enum device_board board)
+     if (board == DEVICE_BOARD_TB322FC) return kshim_menu_text(KSHIM_TEXT_DEVICE_TB322FC_NAME);
+     if (board == DEVICE_BOARD_TB323FU) return kshim_menu_text(KSHIM_TEXT_DEVICE_TB323FU_NAME);
+     if (board == DEVICE_BOARD_ONEPLUS_PAD2PRO) return "OPD2413";
++    if (board == DEVICE_BOARD_REALME_GT5) return "RMX3820";
+     return kshim_menu_text(KSHIM_TEXT_UNKNOWN);
+ }
+ /* Row index of the selectable Default-page row that matches the resolved
+diff --git a/boot/vendor/kshim/src/drivers/storage_probe.c b/boot/vendor/kshim/src/drivers/storage_probe.c
+index 84cc0b0..24f6e60 100644
+--- a/boot/vendor/kshim/src/drivers/storage_probe.c
++++ b/boot/vendor/kshim/src/drivers/storage_probe.c
+@@ -209,7 +209,8 @@ enum storage_probe_status storage_probe_collect(
+     out->version = STORAGE_PROBE_VERSION;
+     out->board = actual_board;
+     out->status = STORAGE_PROBE_NOT_RUN;
+-    if (actual_board != DEVICE_BOARD_TB323FU && actual_board != DEVICE_BOARD_TB322FC && actual_board != DEVICE_BOARD_ONEPLUS_PAD2PRO)
++    if (actual_board != DEVICE_BOARD_TB323FU && actual_board != DEVICE_BOARD_TB322FC &&
++        actual_board != DEVICE_BOARD_ONEPLUS_PAD2PRO && actual_board != DEVICE_BOARD_REALME_GT5)
+         return finish(&reader, STORAGE_PROBE_BOARD_UNSUPPORTED, 0U, 0);
+     if (read32 == NULL)
+         return finish(&reader, STORAGE_PROBE_INVALID_ARGUMENT, 0U, 0);
+diff --git a/boot/vendor/kshim/src/drivers/storage_ufs_dma.c b/boot/vendor/kshim/src/drivers/storage_ufs_dma.c
+index cba628e..afe6fd6 100644
+--- a/boot/vendor/kshim/src/drivers/storage_ufs_dma.c
++++ b/boot/vendor/kshim/src/drivers/storage_ufs_dma.c
+@@ -187,7 +187,8 @@ bool kshim_ufs_dma_is_identity(const struct storage_probe_snapshot *snapshot,
+         return false;
+     if (snapshot->board != DEVICE_BOARD_TB323FU &&
+         snapshot->board != DEVICE_BOARD_TB322FC &&
+-        snapshot->board != DEVICE_BOARD_ONEPLUS_PAD2PRO)
++        snapshot->board != DEVICE_BOARD_ONEPLUS_PAD2PRO &&
++        snapshot->board != DEVICE_BOARD_REALME_GT5)
+         return false;
+     if (snapshot->entry_count > STORAGE_PROBE_MAX_ENTRIES)
+         return false;
+diff --git a/boot/vendor/kshim/src/dt/boot_files.c b/boot/vendor/kshim/src/dt/boot_files.c
+index 7010c3f..3d8d71b 100644
+--- a/boot/vendor/kshim/src/dt/boot_files.c
++++ b/boot/vendor/kshim/src/dt/boot_files.c
+@@ -17,9 +17,13 @@ int kshim_boot_validate_dtb(const void *dtb, size_t bytes)
+      * Require its explicit OPD2413 board and SM8750 SoC declarations instead.
+      * device_info_read validates the full compatible string list and rejects
+      * mixed SoC families; use exact entries, never model text or substrings. */
+-    if (!info.compatible_known || info.soc != DEVICE_SOC_SM8750 ||
+-        fdt_node_check_compatible(dtb,0,"oneplus,opd2413") ||
+-        fdt_node_check_compatible(dtb,0,"qcom,sm8750"))
++    bool opd2413 = info.compatible_known && info.soc == DEVICE_SOC_SM8750 &&
++                   !fdt_node_check_compatible(dtb, 0, "oneplus,opd2413") &&
++                   !fdt_node_check_compatible(dtb, 0, "qcom,sm8750");
++    bool rmx3820 = info.compatible_known && info.soc == DEVICE_SOC_SM8550 &&
++                   !fdt_node_check_compatible(dtb, 0, "realme,rmx3820") &&
++                   !fdt_node_check_compatible(dtb, 0, "qcom,sm8550");
++    if ((unsigned)opd2413 + (unsigned)rmx3820 != 1U)
+         return KSHIM_STORAGE_UNSUPPORTED;
+     const char *conflicts[] = {"lenovo,elden","lenovo,tb323fu","lenovo,baldur"};
+     for (unsigned i = 0; i < sizeof(conflicts)/sizeof(conflicts[0]); ++i)
+diff --git a/boot/vendor/kshim/src/dt/device_info.c b/boot/vendor/kshim/src/dt/device_info.c
+index 4923acd..6f17d6e 100644
+--- a/boot/vendor/kshim/src/dt/device_info.c
++++ b/boot/vendor/kshim/src/dt/device_info.c
+@@ -177,12 +177,35 @@ static bool stock_pad2pro(const void *fdt)
+     return keys == 1 && matched == 1;
+ }
+ 
++static bool stock_realme_gt5(const void *fdt)
++{
++    const char *model = dt_string(fdt, 0, "model");
++    int chosen = fdt_path_offset(fdt, "/chosen");
++    const char *args = chosen >= 0 && dt_available(fdt, chosen) ? dt_string(fdt, chosen, "bootargs") : NULL;
++    const char key[] = "msm_drm.dsi_display0=";
++    const char panel[] = "msm_drm.dsi_display0=qcom,mdss_dsi_oplus_zonda_tianma_nt37705_1240_2772_dsc_cmd:";
++    if (!model || strcmp(model, "Qualcomm Technologies, Inc. Kalama MTP,zonda-A") || !args)
++        return false;
++    unsigned keys = 0, matched = 0;
++    for (const char *p = args; *p;) {
++        const char *end = strchr(p, ' ');
++        size_t n = end ? (size_t)(end - p) : strlen(p);
++        if (n >= sizeof(key) - 1 && !memcmp(p, key, sizeof(key) - 1)) {
++            ++keys;
++            if (n >= sizeof(panel) - 1 && !memcmp(p, panel, sizeof(panel) - 1)) ++matched;
++        }
++        if (!end) break;
++        p = end + 1;
++    }
++    return keys == 1 && matched == 1;
++}
++
+ void device_info_read(const void *validated_fdt, struct device_info *info)
+ {
+     const char *model, *compatible;
+     int compat_len, off, rc;
+     size_t cap, used;
+-    bool truncated, tb322, tb323, pad2pro, soc8750, soc8850;
++    bool truncated, tb322, tb323, pad2pro, gt5, soc8550, soc8750, soc8850;
+     uint64_t ram = 0;
+ 
+     if (!info)
+@@ -227,6 +250,8 @@ void device_info_read(const void *validated_fdt, struct device_info *info)
+         info->compatible_known = true;
+         info->compatible_truncated = truncated;
+ 
++        soc8550 = list_contains(compatible, compat_len, "qcom,kalama") ||
++                  list_contains(compatible, compat_len, "qcom,sm8550");
+         soc8750 = list_contains(compatible, compat_len, "qcom,sun") ||
+                   list_contains(compatible, compat_len, "qcom,sunp") ||
+                   list_contains(compatible, compat_len, "qcom,sm8750");
+@@ -260,18 +285,32 @@ void device_info_read(const void *validated_fdt, struct device_info *info)
+                      "qcom,mdss_dsi_baldur_nt36523_csot_3k_dsc_vid",
+                      "nt36523 3k fhd plus 165Hz DPHY video panel"));
+         pad2pro = list_contains(compatible, compat_len, "qcom,sunp") && stock_pad2pro(validated_fdt);
+-        if (pad2pro && (soc8850 || list_contains(compatible, compat_len, "lenovo,elden") ||
++        gt5 = (list_contains(compatible, compat_len, "realme,rmx3820") &&
++               list_contains(compatible, compat_len, "qcom,sm8550")) ||
++              (list_contains(compatible, compat_len, "qcom,kalama") && !soc8750 && !soc8850 &&
++               stock_realme_gt5(validated_fdt));
++        if (pad2pro && (soc8550 || soc8850 || list_contains(compatible, compat_len, "lenovo,elden") ||
+             list_contains(compatible, compat_len, "lenovo,tb323fu") ||
+-            list_contains(compatible, compat_len, "lenovo,baldur"))) {
++            list_contains(compatible, compat_len, "lenovo,baldur") ||
++            list_contains(compatible, compat_len, "realme,rmx3820"))) {
+             /* Contradictory stock fingerprints never select another board. */
+-            tb322 = tb323 = pad2pro = false;
++            tb322 = tb323 = pad2pro = gt5 = false;
++        }
++        if (gt5 && (soc8750 || soc8850 || list_contains(compatible, compat_len, "lenovo,elden") ||
++            list_contains(compatible, compat_len, "lenovo,tb323fu") ||
++            list_contains(compatible, compat_len, "lenovo,baldur") ||
++            list_contains(compatible, compat_len, "oneplus,opd2413"))) {
++            tb322 = tb323 = pad2pro = gt5 = false;
+         }
+-        if ((unsigned)tb322 + (unsigned)tb323 + (unsigned)pad2pro == 1)
+-            info->board = tb322 ? DEVICE_BOARD_TB322FC : tb323 ? DEVICE_BOARD_TB323FU :
+-                          DEVICE_BOARD_ONEPLUS_PAD2PRO;
++        if ((unsigned)tb322 + (unsigned)tb323 + (unsigned)pad2pro + (unsigned)gt5 == 1)
++            info->board = tb322 ? DEVICE_BOARD_TB322FC :
++                          tb323 ? DEVICE_BOARD_TB323FU :
++                          pad2pro ? DEVICE_BOARD_ONEPLUS_PAD2PRO :
++                          DEVICE_BOARD_REALME_GT5;
+ 
+-        if (soc8750 != soc8850)
+-            info->soc = soc8750 ? DEVICE_SOC_SM8750 : DEVICE_SOC_SM8850;
++        if ((unsigned)soc8550 + (unsigned)soc8750 + (unsigned)soc8850 == 1)
++            info->soc = soc8550 ? DEVICE_SOC_SM8550 :
++                        soc8750 ? DEVICE_SOC_SM8750 : DEVICE_SOC_SM8850;
+     }
+ 
+     rc = memory_total(validated_fdt, &ram);
+diff --git a/boot/vendor/kshim/src/include/device_info.h b/boot/vendor/kshim/src/include/device_info.h
+index 33a934d..46615c4 100644
+--- a/boot/vendor/kshim/src/include/device_info.h
++++ b/boot/vendor/kshim/src/include/device_info.h
+@@ -73,12 +73,14 @@ enum device_board {
+     DEVICE_BOARD_TB322FC,
+     DEVICE_BOARD_TB323FU,
+     DEVICE_BOARD_ONEPLUS_PAD2PRO,
++    DEVICE_BOARD_REALME_GT5,
+ };
+ 
+ enum device_soc {
+     DEVICE_SOC_UNKNOWN = 0,
+     DEVICE_SOC_SM8750,
+     DEVICE_SOC_SM8850,
++    DEVICE_SOC_SM8550,
+ };
+ 
+ struct device_info {
+-- 
+2.56.1
+

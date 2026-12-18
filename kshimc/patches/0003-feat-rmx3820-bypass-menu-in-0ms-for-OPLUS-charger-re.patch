@@ -1,0 +1,124 @@
+From 52fea69e877f1d6df11307044ed6c46f422d9b00 Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:48:48 +0800
+Subject: [PATCH 3/4] feat(rmx3820): bypass menu in 0ms for OPLUS
+ charger/recovery/factory modes
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ boot/vendor/kshim/src/core/main.c | 92 +++++++++++++++++++++++++++++++
+ 1 file changed, 92 insertions(+)
+
+diff --git a/boot/vendor/kshim/src/core/main.c b/boot/vendor/kshim/src/core/main.c
+index 3728897..5239642 100644
+--- a/boot/vendor/kshim/src/core/main.c
++++ b/boot/vendor/kshim/src/core/main.c
+@@ -302,6 +302,89 @@ static void print_entry_name(const MANIFEST_ENTRY *entry)
+     }
+ }
+ 
++static bool bootargs_have_exact_token(const char *args, size_t len, const char *token)
++{
++    size_t tlen = strlen(token);
++    if (!args || !tlen || len < tlen) return false;
++    for (size_t i = 0; i + tlen <= len; ++i) {
++        if (i && args[i - 1] != ' ' && args[i - 1] != '\t' && args[i - 1] != '\n')
++            continue;
++        if (memcmp(args + i, token, tlen) != 0)
++            continue;
++        if (i + tlen == len || args[i + tlen] == ' ' || args[i + tlen] == '\t' ||
++            args[i + tlen] == '\n' || args[i + tlen] == '\0')
++            return true;
++    }
++    return false;
++}
++
++static bool initrd_tail_contains(const void *fdt, const char *needle)
++{
++    if (!fdt || !needle) return false;
++    int chosen = fdt_path_offset(fdt, "/chosen");
++    if (chosen < 0) return false;
++    int slen = 0, elen = 0;
++    const uint8_t *sp = fdt_getprop(fdt, chosen, "linux,initrd-start", &slen);
++    const uint8_t *ep = fdt_getprop(fdt, chosen, "linux,initrd-end", &elen);
++    if (!sp || !ep || (slen != 4 && slen != 8) || (elen != 4 && elen != 8))
++        return false;
++    uint64_t start = 0, end = 0;
++    for (int i = 0; i < slen; ++i) start = (start << 8) | sp[i];
++    for (int i = 0; i < elen; ++i) end = (end << 8) | ep[i];
++    if (!start || end <= start || (end - start) > (256ULL * 1024ULL * 1024ULL))
++        return false;
++    uint64_t span = end - start;
++    size_t limit = span > 65536U ? 65536U : (size_t)span;
++    const uint8_t *p = (const uint8_t *)(uintptr_t)(end - limit);
++    size_t nlen = strlen(needle);
++    if (!nlen || limit < nlen) return false;
++    for (size_t i = 0; i + nlen <= limit; ++i) {
++        if (memcmp(p + i, needle, nlen) == 0)
++            return true;
++    }
++    return false;
++}
++
++static bool oplus_special_boot_requested(const void *fdt)
++{
++    static const char *const arg_tokens[] = {
++        "oplusboot.mode=charger",
++        "oplusboot.mode=recovery",
++        "oplusboot.mode=factory",
++        "oplusboot.mode=wlan",
++        "oplusboot.mode=rf",
++        "oplusboot.mode=ftm",
++        "oplusboot.mode=meta",
++        "oplusboot.mode=silence",
++        "androidboot.mode=charger",
++        "androidboot.mode=recovery",
++    };
++    static const char *const bc_needles[] = {
++        "androidboot.mode = \"charger\"",
++        "androidboot.mode = \"recovery\"",
++        "androidboot.mode=charger",
++        "androidboot.mode=recovery",
++        "androidboot.force_normal_boot = \"0\"",
++    };
++    if (!fdt) return false;
++    int chosen = fdt_path_offset(fdt, "/chosen");
++    if (chosen >= 0) {
++        int len = 0;
++        const char *args = fdt_getprop(fdt, chosen, "bootargs", &len);
++        if (args && len > 0) {
++            for (size_t i = 0; i < sizeof(arg_tokens) / sizeof(arg_tokens[0]); ++i) {
++                if (bootargs_have_exact_token(args, (size_t)len, arg_tokens[i]))
++                    return true;
++            }
++        }
++    }
++    for (size_t i = 0; i < sizeof(bc_needles) / sizeof(bc_needles[0]); ++i) {
++        if (initrd_tail_contains(fdt, bc_needles[i]))
++            return true;
++    }
++    return false;
++}
++
+ static uint32_t select_image(const MANIFEST_VIEW *view, uint64_t fdt, uint64_t linux_base,
+                              const struct device_info *info, uint32_t *boot_target,
+                              int allow_timeout)
+@@ -859,6 +942,15 @@ int kshim_main(
+             arm64_boot_linux(linux_base, device_tree_address, 4);
+         }
+ 
++        if (device_info.board == DEVICE_BOARD_REALME_GT5 &&
++            (view.entries[0]->flags & MF_ENTRY_FLAG_BASE_IMAGE) &&
++            !(view.entries[0]->flags & MF_ENTRY_FLAG_HAS_DEVICE_TREE_BLOB) &&
++            oplus_special_boot_requested(runtime_fdt)) {
++            printf("OPLUS special boot mode detected; bypassing menu to stock Android\n");
++            prepare_boot();
++            arm64_boot_linux(linux_base, device_tree_address, 4);
++        }
++
+ #if defined(CONFIG_KSHIM_UFS_SETTINGS) && CONFIG_KSHIM_UFS_SETTINGS
+         const struct kshim_config_values defaults={0,0,(uint32_t)kshim_menu_get_language(), 0, 0};
+         (void)storage_settings_native_open(device_info.board,&defaults);
+-- 
+2.56.1
+

@@ -1,0 +1,127 @@
+name: Build RMX3820 kShimC / ArmadaOS Bootloader
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - mainline-linux
+    paths:
+      - 'kshimc/**'
+      - '.github/workflows/build-kshimc.yml'
+
+concurrency:
+  group: build-kshimc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-kshimc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UPSTREAM_REPO: https://github.com/ZEGEIZI/kShimC-oneplus-pad2-pro.git
+      UPSTREAM_COMMIT: f060599b008fd15c0b7379ae52a2bef82e73523c
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            cmake ninja-build device-tree-compiler e2fsprogs dosfstools \
+            python3 python3-pip
+          aarch64-linux-gnu-gcc --version
+          cmake --version
+          ninja --version
+
+      - name: Fetch pinned upstream kShimC / ArmadaOS base and apply RMX3820 patches
+        run: |
+          git init work-kshimc
+          git -C work-kshimc remote add origin "${UPSTREAM_REPO}"
+          git -C work-kshimc fetch --depth 1 origin "${UPSTREAM_COMMIT}"
+          git -C work-kshimc checkout FETCH_HEAD
+          for p in kshimc/patches/*.patch; do
+            echo "Applying $p..."
+            git -C work-kshimc apply --check "$PWD/$p"
+            git -C work-kshimc apply "$PWD/$p"
+          done
+          git -C work-kshimc status --short
+
+      - name: Run upstream + RMX3820 host regression tests
+        run: |
+          python3 -m unittest discover -s work-kshimc/tests -p 'test_*.py' -v
+
+      - name: Build MultiBootKernelPatcher (host packer)
+        run: |
+          cmake -S work-kshimc/boot/vendor/packer -B out-kshimc/packer \
+            -DBUILD_SHIMS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build out-kshimc/packer --parallel "$(nproc)"
+          ls -lh out-kshimc/packer/MultiBootKernelPatcher
+
+      - name: Build kShimC RMX3820 probe runtime (8 MiB slot, read-only UFS/SMMU probe)
+        run: |
+          mkdir -p out-kshimc/probe
+          cp kshimc/configs/kshim-rmx3820-probe.config out-kshimc/probe/.config
+          PYTHONPATH="$PWD/work-kshimc/boot/vendor/kconfiglib" \
+          cmake -S work-kshimc/boot/vendor/kshim -B out-kshimc/probe \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGENCONFIG_EXECUTABLE="$PWD/work-kshimc/tools/genconfig" \
+            -DKSHIM_STANDALONE=OFF \
+            -DKSHIM_RUNTIME_SLOT_SIZE=0x800000 \
+            -DKSHIM_HEAP_SIZE=0x40000 \
+            -DLV_BUILD_EXAMPLES=OFF -DLV_BUILD_DEMOS=OFF
+          PYTHONPATH="$PWD/work-kshimc/boot/vendor/kconfiglib" \
+          cmake --build out-kshimc/probe --parallel "$(nproc)"
+          ls -lh out-kshimc/probe/kShimC.bin
+
+      - name: Build kShimC RMX3820 ArmadaOS ext4 runtime (16 MiB slot, ARMADA_BOOT)
+        run: |
+          mkdir -p out-kshimc/ext4
+          cp kshimc/configs/kshim-rmx3820-ext4.config out-kshimc/ext4/.config
+          PYTHONPATH="$PWD/work-kshimc/boot/vendor/kconfiglib" \
+          cmake -S work-kshimc/boot/vendor/kshim -B out-kshimc/ext4 \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGENCONFIG_EXECUTABLE="$PWD/work-kshimc/tools/genconfig" \
+            -DKSHIM_STANDALONE=OFF \
+            -DKSHIM_RUNTIME_SLOT_SIZE=0x1000000 \
+            -DKSHIM_HEAP_SIZE=0x40000 \
+            -DLV_BUILD_EXAMPLES=OFF -DLV_BUILD_DEMOS=OFF
+          PYTHONPATH="$PWD/work-kshimc/boot/vendor/kconfiglib" \
+          cmake --build out-kshimc/ext4 --parallel "$(nproc)"
+          ls -lh out-kshimc/ext4/kShimC.bin
+
+      - name: Verify ARM64 headers and package artifact bundle
+        run: |
+          mkdir -p dist/tools
+          cp out-kshimc/packer/MultiBootKernelPatcher dist/
+          cp out-kshimc/probe/kShimC.bin dist/kShimC-rmx3820-probe.bin
+          cp out-kshimc/ext4/kShimC.bin dist/kShimC-rmx3820-ext4.bin
+          cp work-kshimc/tools/{repack_boot_v4.py,avbtool.py,boot_contract.py,boot_files.py} dist/tools/
+          cp work-kshimc/LICENSE dist/LICENSE-kShimC-oneplus
+          cp work-kshimc/boot/vendor/kshim/LICENSE dist/LICENSE-kShimC
+          python3 - << 'PY'
+          import struct, pathlib, hashlib, json
+          info = {}
+          for name, expected in [('kShimC-rmx3820-probe.bin', 0x800000), ('kShimC-rmx3820-ext4.bin', 0x1000000)]:
+              p = pathlib.Path('dist') / name
+              b = p.read_bytes()
+              assert len(b) == expected, f'{name}: size {len(b)} != {expected}'
+              assert b[56:60] == b'ARM\x64', f'{name}: bad ARM64 magic {b[56:60]!r}'
+              img_sz = struct.unpack_from('<Q', b, 16)[0]
+              assert img_sz == expected, f'{name}: header image_size {img_sz:#x} != {expected:#x}'
+              info[name] = {'bytes': len(b), 'sha256': hashlib.sha256(b).hexdigest()}
+          pathlib.Path('dist/manifest.json').write_text(json.dumps(info, indent=2) + '\n')
+          print(json.dumps(info, indent=2))
+          PY
+          sha256sum dist/kShimC-*.bin dist/MultiBootKernelPatcher > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload kShimC RMX3820 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx3820-kshimc-bundle
+          path: dist/
+          retention-days: 30
