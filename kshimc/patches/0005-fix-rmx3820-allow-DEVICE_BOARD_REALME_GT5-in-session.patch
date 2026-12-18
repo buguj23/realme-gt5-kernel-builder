@@ -1,0 +1,48 @@
+From 55b0287ef7e04e723fcb793ada6e10497b225ce3 Mon Sep 17 00:00:00 2001
+From: buguj23 <buguj23@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:59:41 +0800
+Subject: [PATCH 5/5] fix(rmx3820): allow DEVICE_BOARD_REALME_GT5 in session
+ settings payload resolver
+
+Co-Authored-By: Antigravity <noreply@anthropic.com>
+---
+ boot/vendor/kshim/src/core/platform.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/boot/vendor/kshim/src/core/platform.c b/boot/vendor/kshim/src/core/platform.c
+index aeaa65a..6b28c38 100644
+--- a/boot/vendor/kshim/src/core/platform.c
++++ b/boot/vendor/kshim/src/core/platform.c
+@@ -1208,7 +1208,8 @@ static int settings_payload_available(const struct menu_selection *menu, size_t
+     enum device_board board;
+     if (!menu->payload_boards || i >= menu->caller_count) return 0;
+     board = menu->payload_boards[i];
+-    if (board != DEVICE_BOARD_TB322FC && board != DEVICE_BOARD_TB323FU) return 0;
++    if (board != DEVICE_BOARD_TB322FC && board != DEVICE_BOARD_TB323FU &&
++        board != DEVICE_BOARD_ONEPLUS_PAD2PRO && board != DEVICE_BOARD_REALME_GT5) return 0;
+     return board == menu->effective;
+ }
+ /* Resolve one Linux system role (INTERNAL / TF / DIAGNOSTIC) to its unique
+@@ -1497,7 +1498,8 @@ static int menu_fill_settings(struct menu_selection *menu)
+          * keep their explicit payload semantics; UNKNOWN is never a mismatch. */
+         board = menu->payload_boards ? menu->payload_boards[i] : DEVICE_BOARD_UNKNOWN;
+         board_known_other =
+-            (board == DEVICE_BOARD_TB322FC || board == DEVICE_BOARD_TB323FU) &&
++            (board == DEVICE_BOARD_TB322FC || board == DEVICE_BOARD_TB323FU ||
++             board == DEVICE_BOARD_ONEPLUS_PAD2PRO || board == DEVICE_BOARD_REALME_GT5) &&
+             board != menu->effective;
+         if (board_known_other) {
+             if (menu_append(&menu->pages[page_index],
+@@ -1814,7 +1816,8 @@ static int menu_fill_settings(struct menu_selection *menu)
+          * keep their explicit payload semantics; UNKNOWN is never a mismatch. */
+         board = menu->payload_boards ? menu->payload_boards[i] : DEVICE_BOARD_UNKNOWN;
+         board_known_other =
+-            (board == DEVICE_BOARD_TB322FC || board == DEVICE_BOARD_TB323FU) &&
++            (board == DEVICE_BOARD_TB322FC || board == DEVICE_BOARD_TB323FU ||
++             board == DEVICE_BOARD_ONEPLUS_PAD2PRO || board == DEVICE_BOARD_REALME_GT5) &&
+             board != menu->effective;
+         if (board_known_other) {
+             if (menu_append(&menu->pages[page_index],
+-- 
+2.56.1
+

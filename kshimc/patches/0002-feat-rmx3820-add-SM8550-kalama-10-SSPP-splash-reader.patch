@@ -1,7 +1,7 @@
 From 75551ef132aa187e0e1f29e02de1e8b133d97a28 Mon Sep 17 00:00:00 2001
 From: buguj23 <buguj23@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:48:19 +0800
-Subject: [PATCH 2/4] feat(rmx3820): add SM8550 kalama 10-SSPP splash reader,
+Subject: [PATCH 2/5] feat(rmx3820): add SM8550 kalama 10-SSPP splash reader,
  command-mode sync, and DPU/UFS diagnostics
 
 Co-Authored-By: Antigravity <noreply@anthropic.com>

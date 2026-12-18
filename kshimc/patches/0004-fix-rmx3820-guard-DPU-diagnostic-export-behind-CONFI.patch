@@ -1,7 +1,7 @@
 From a862a7ca924d21e12a155e14507adb2afaffb6ec Mon Sep 17 00:00:00 2001
 From: buguj23 <buguj23@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:49:45 +0800
-Subject: [PATCH 4/4] fix(rmx3820): guard DPU diagnostic export behind
+Subject: [PATCH 4/5] fix(rmx3820): guard DPU diagnostic export behind
  CONFIG_KSHIM_FRAMEBUFFER
 
 Co-Authored-By: Antigravity <noreply@anthropic.com>

@@ -1,7 +1,7 @@
 From e0eb32d749d12bbf105980e3bc9eda77dd19bfdf Mon Sep 17 00:00:00 2001
 From: buguj23 <buguj23@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:46:58 +0800
-Subject: [PATCH 1/4] feat(rmx3820): add realme GT5 (RMX3820 / SM8550) board,
+Subject: [PATCH 1/5] feat(rmx3820): add realme GT5 (RMX3820 / SM8550) board,
  SoC, and ARMADA_BOOT UFS/ext4 support
 
 Co-Authored-By: Antigravity <noreply@anthropic.com>
