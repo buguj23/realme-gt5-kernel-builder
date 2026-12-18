@@ -1,0 +1,33 @@
+From 6f8a4bdb7c790075095d4bf26ff5ceca25b47a0e Mon Sep 17 00:00:00 2001
+From: Dan Carpenter <error27@gmail.com>
+Date: Fri, 10 Apr 2026 13:12:13 +0300
+Subject: [PATCH 08/14] iio: adc: qcom-spmi-adc5-gen3: Fix off by one in
+ adc5_gen3_get_fw_channel_data()
+
+The > in "if (chan > ADC5_MAX_CHANNEL)" should be >= to prevent an out
+of bound read of the adc->data->adc_chans[] array.
+
+Fixes: baff45179e90 ("iio: adc: Add support for QCOM PMIC5 Gen3 ADC")
+Signed-off-by: Dan Carpenter <error27@gmail.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: Jonathan Cameron <jic23@kernel.org>
+---
+ drivers/iio/adc/qcom-spmi-adc5-gen3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-adc5-gen3.c b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+index f8168a1..48c793b 100644
+--- a/drivers/iio/adc/qcom-spmi-adc5-gen3.c
++++ b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+@@ -482,7 +482,7 @@ static int adc5_gen3_get_fw_channel_data(struct adc5_chip *adc,
+ 	sid = FIELD_GET(ADC5_GEN3_VIRTUAL_SID_MASK, chan);
+ 	chan = FIELD_GET(ADC5_GEN3_CHANNEL_MASK, chan);
+ 
+-	if (chan > ADC5_MAX_CHANNEL)
++	if (chan >= ADC5_MAX_CHANNEL)
+ 		return dev_err_probe(dev, -EINVAL,
+ 				     "%s invalid channel number %d\n",
+ 				     name, chan);
+-- 
+2.56.1
+

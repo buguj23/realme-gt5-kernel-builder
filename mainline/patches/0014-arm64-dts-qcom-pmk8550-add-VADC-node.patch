@@ -1,0 +1,66 @@
+From e9b5fb87e7095e91ed47707e79885ace42f2b982 Mon Sep 17 00:00:00 2001
+From: Neil Armstrong <neil.armstrong@linaro.org>
+Date: Tue, 21 Jul 2026 17:31:24 +0200
+Subject: [PATCH 14/14] arm64: dts: qcom: pmk8550: add VADC node
+
+Add the VADC node and the initial pmk8550 adc channels.
+
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: Neil Armstrong <neil.armstrong@linaro.org>
+Link: https://lore.kernel.org/r/20260721-topic-sm8x50-adc5-gen3-v6-1-a507f4a1e537@linaro.org
+Signed-off-by: Bjorn Andersson <andersson@kernel.org>
+---
+ arch/arm64/boot/dts/qcom/pmk8550.dtsi | 30 +++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/pmk8550.dtsi b/arch/arm64/boot/dts/qcom/pmk8550.dtsi
+index 583f61f..7d0cf3b 100644
+--- a/arch/arm64/boot/dts/qcom/pmk8550.dtsi
++++ b/arch/arm64/boot/dts/qcom/pmk8550.dtsi
+@@ -7,6 +7,7 @@
+ #include <dt-bindings/input/linux-event-codes.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/spmi/spmi.h>
++#include "qcom-adc5-gen3.h"
+ 
+ / {
+ 	reboot-mode {
+@@ -64,6 +65,35 @@
+ 			};
+ 		};
+ 
++		pmk8550_vadc: adc@9000 {
++			compatible = "qcom,spmi-adc5-gen3";
++			reg = <0x9000>, <0x9100>;
++			interrupts-extended = <&spmi_bus 0x0 0x90 0x1 IRQ_TYPE_EDGE_RISING>,
++					      <&spmi_bus 0x0 0x91 0x1 IRQ_TYPE_EDGE_RISING>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			#io-channel-cells = <1>;
++			#thermal-sensor-cells = <1>;
++
++			channel@0 {
++				reg = <ADC5_GEN3_REF_GND(0)>;
++				label = "pmk8550_offset_ref";
++				qcom,pre-scaling = <1 1>;
++			};
++
++			channel@1 {
++				reg = <ADC5_GEN3_1P25VREF(0)>;
++				label = "pmk8550_vref_1p25";
++				qcom,pre-scaling = <1 1>;
++			};
++
++			channel@3 {
++				reg = <ADC5_GEN3_DIE_TEMP(0)>;
++				label = "pmk8550_die_temp";
++				qcom,pre-scaling = <1 1>;
++			};
++		};
++
+ 		pmk8550_gpios: gpio@b800 {
+ 			compatible = "qcom,pmk8550-gpio", "qcom,spmi-gpio";
+ 			reg = <0xb800>;
+-- 
+2.56.1
+

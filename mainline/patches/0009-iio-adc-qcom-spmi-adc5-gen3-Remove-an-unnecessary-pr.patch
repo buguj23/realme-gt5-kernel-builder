@@ -1,0 +1,40 @@
+From 1ceecf40035559ab7215dc26a28d460071678e8e Mon Sep 17 00:00:00 2001
+From: Jishnu Prakash <jishnu.prakash@oss.qualcomm.com>
+Date: Wed, 22 Jul 2026 16:56:37 +0530
+Subject: [PATCH 09/14] iio: adc: qcom-spmi-adc5-gen3: Remove an unnecessary
+ print
+
+devm_request_threaded_irq() internally prints an error message using
+dev_err_probe() in case of any errors. Remove the error print in the
+devm_request_threaded_irq() failure path as it is not needed.
+
+Suggested-by: Andy Shevchenko <andriy.shevchenko@intel.com>
+Signed-off-by: Jishnu Prakash <jishnu.prakash@oss.qualcomm.com>
+Signed-off-by: Daniel Lezcano <daniel.lezcano@kernel.org>
+Reviewed-by: Andy Shevchenko <andriy.shevchenko@intel.com>
+Reviewed-by: Jonathan Cameron <jic23@kernel.org>
+Reviewed-by: Maxwell Doose <m32285159@gmail.com>
+Reviewed-by: Joshua Crofts <joshua.crofts1@gmail.com>
+Link: https://patch.msgid.link/20260722-gen3_adc_tm-v4-1-011981f756c8@oss.qualcomm.com
+---
+ drivers/iio/adc/qcom-spmi-adc5-gen3.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-adc5-gen3.c b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+index 48c793b..3b37790 100644
+--- a/drivers/iio/adc/qcom-spmi-adc5-gen3.c
++++ b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+@@ -822,9 +822,7 @@ static int adc5_gen3_probe(struct platform_device *pdev)
+ 			       adc->dev_data.base[ADC5_GEN3_VADC_SDAM].irq_name,
+ 			       adc);
+ 	if (ret)
+-		return dev_err_probe(dev, ret,
+-				     "Failed to request SDAM%d irq\n",
+-				     ADC5_GEN3_VADC_SDAM);
++		return ret;
+ 
+ 	ret = adc5_get_fw_data(adc);
+ 	if (ret)
+-- 
+2.56.1
+
