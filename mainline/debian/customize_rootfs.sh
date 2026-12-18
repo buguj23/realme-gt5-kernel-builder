@@ -304,50 +304,97 @@ context.modules = [
 ]
 EOF
 
-# Let Phosh handle the power key (screen sleep/wake) instead of systemd-logind powering off
+# Let Denial handle the power key (panel blank/wake) instead of systemd-logind powering off
 mkdir -p "$ROOTFS/etc/systemd/logind.conf.d"
 cat > "$ROOTFS/etc/systemd/logind.conf.d/10-rmx3820-pwrkey.conf" <<'EOF'
 [Login]
 HandlePowerKey=ignore
 EOF
 
-# Phosh / Phoc mobile shell configuration for 1240x2772@60Hz (3x HiDPI scale)
-mkdir -p "$ROOTFS/etc/phosh" "$ROOTFS/etc/systemd/system/phosh.service.d"
-cat > "$ROOTFS/etc/phosh/phoc.ini" <<'EOF'
-[core]
-xwayland = false
+# Denial Wayland compositor + Droidloom ARM64 runtime installation
+DENIAL_VER="0.7.4"
+DROIDLOOM_REL="0.1.0-67"
+echo "=== Fetching Denial v${DENIAL_VER} (arm64 .deb) & Droidloom runtime ${DROIDLOOM_REL} (aarch64) ==="
+curl -fSL --retry 5 --retry-delay 3 -o "$ROOTFS/tmp/denial-flutter-engine.deb" \
+  "https://github.com/denialwm/denial/releases/download/v${DENIAL_VER}/denial-flutter-engine_${DENIAL_VER}-1_arm64.deb"
+curl -fSL --retry 5 --retry-delay 3 -o "$ROOTFS/tmp/denial.deb" \
+  "https://github.com/denialwm/denial/releases/download/v${DENIAL_VER}/denial_${DENIAL_VER}-1_arm64.deb"
+curl -fSL --retry 5 --retry-delay 3 -o "$ROOTFS/tmp/droidloom-runtime.pkg.tar.zst" \
+  "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-${DROIDLOOM_REL}-aarch64.pkg.tar.zst"
 
-[output:DSI-1]
-scale = 3
+chmod 644 "$ROOTFS/tmp/denial-flutter-engine.deb" "$ROOTFS/tmp/denial.deb" "$ROOTFS/tmp/droidloom-runtime.pkg.tar.zst"
+
+# Ensure DNS works inside chroot during apt-get
+RESOLV_COPIED=0
+if [ ! -s "$ROOTFS/etc/resolv.conf" ] && [ -f /etc/resolv.conf ]; then
+  cp -L /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+  RESOLV_COPIED=1
+fi
+
+chroot "$ROOTFS" /bin/bash -euo pipefail -c '
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get purge -y phosh-core phosh phoc squeekboard || true
+  apt-get autoremove -y || true
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    /tmp/denial-flutter-engine.deb \
+    /tmp/denial.deb \
+    nftables iptables e2fsprogs adb zstd tar rsync \
+    polkitd pkexec libpipewire-0.3-0t64 libwayland-server0 \
+    xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr \
+    power-profiles-daemon zenity
+  tar --zstd -xf /tmp/droidloom-runtime.pkg.tar.zst -C / \
+    --exclude=.BUILDINFO --exclude=.MTREE --exclude=.PKGINFO --exclude="usr/share/libalpm*"
+  ldconfig
+  rm -f /tmp/denial-flutter-engine.deb /tmp/denial.deb /tmp/droidloom-runtime.pkg.tar.zst
+'
+
+if [ "$RESOLV_COPIED" -eq 1 ]; then
+  rm -f "$ROOTFS/etc/resolv.conf"
+fi
+
+# Denial display scaling for RMX3820 built-in 1240x2772 DSI-1 mobile panel
+mkdir -p "$ROOTFS/etc/denial"
+cat > "$ROOTFS/etc/denial/outputs.conf" <<'EOF'
+# realme GT5 (RMX3820) built-in 1240x2772 Tianma NT37705 panel
+# Denial automatically enables Mobile Shell on DSI-* connectors and picks native resolution.
+scale=DSI-1,3
 EOF
 
-cat > "$ROOTFS/etc/systemd/system/phosh.service.d/10-rmx3820.conf" <<'EOF'
+# Dedicated systemd graphical session for Denial on TTY7 (replaces Phosh)
+cat > "$ROOTFS/etc/systemd/system/denial.service" <<'EOF'
 [Unit]
-After=systemd-modules-load.service systemd-udevd.service NetworkManager.service upower.service
+Description=Denial Wayland Compositor (RMX3820 Mobile Session)
+After=systemd-user-sessions.service systemd-modules-load.service systemd-udevd.service NetworkManager.service upower.service polkit.service rtkit-daemon.service
+Conflicts=getty@tty7.service phosh.service
 
 [Service]
+Type=simple
 User=debian
+PAMName=login
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
 Environment=LANG=zh_CN.UTF-8
 Environment=LANGUAGE=zh_CN:zh
 Environment=LC_ALL=zh_CN.UTF-8
-ExecStartPre=/bin/sh -c 'for i in $(seq 1 40); do [ -e /dev/dri/card0 ] && exit 0; sleep 0.5; done'
-ExecStartPost=
-ExecStartPost=+/usr/bin/python3 -c 'import fcntl,os; fd=os.open("/dev/tty0",os.O_RDWR); fcntl.ioctl(fd,0x5606,7); os.close(fd)'
-EOF
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=Denial
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+Environment=DENIAL_DISPLAY_WAIT=30
+ExecStartPre=+/bin/sh -c 'for i in $(seq 1 60); do [ -e /dev/dri/card0 ] && break; sleep 0.5; done; chvt 7 || true'
+ExecStart=/usr/bin/denial-session
+Restart=on-failure
+RestartSec=2
 
-# Weston desktop configuration for 1240x2772@60Hz (3x HiDPI scale) + touch
-mkdir -p "$ROOTFS/etc/xdg/weston"
-cat > "$ROOTFS/etc/xdg/weston/weston.ini" <<'EOF'
-[core]
-idle-time=0
-
-[output]
-name=DSI-1
-scale=3
-
-[shell]
-locking=false
-panel-position=top
+[Install]
+WantedBy=multi-user.target
 EOF
 
 # Ensure NetworkManager does not interfere with USB NCM debug interface usb0
@@ -357,8 +404,8 @@ cat > "$ROOTFS/etc/NetworkManager/conf.d/10-unmanaged-usb0.conf" <<'EOF'
 unmanaged-devices=interface-name:usb0
 EOF
 
-# Ensure firmware directory exists for local overlay injection
-mkdir -p "$ROOTFS/lib/firmware" "$ROOTFS/lib/modules"
+# Ensure firmware and Droidloom runtime mountpoints exist for RAM overlay injection
+mkdir -p "$ROOTFS/lib/firmware" "$ROOTFS/lib/modules" "$ROOTFS/var/lib/droidloom/images" "$ROOTFS/var/lib/droidloom/users"
 
 # Configure users, SSH host keys, locales, and systemd services inside chroot
 chroot "$ROOTFS" /bin/bash -euo pipefail -c '
@@ -369,18 +416,24 @@ chroot "$ROOTFS" /bin/bash -euo pipefail -c '
   echo "debian:rmx3820" | chpasswd
   echo "debian ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-debian-nopasswd
   chmod 0440 /etc/sudoers.d/90-debian-nopasswd
+  grep -q "^debian:" /etc/subuid 2>/dev/null || echo "debian:300000:100000" >> /etc/subuid
+  grep -q "^debian:" /etc/subgid 2>/dev/null || echo "debian:300000:100000" >> /etc/subgid
 
   ssh-keygen -A
 
   systemctl enable systemd-networkd.service
   systemctl enable NetworkManager.service || true
   systemctl enable ssh.service
-  systemctl enable seatd.service || true
+  systemctl disable seatd.service || true
+  systemctl disable phosh.service || true
+  systemctl mask phosh.service || true
+  systemctl enable denial.service
   systemctl enable bluetooth.service || true
   systemctl enable rmx3820-bt-init.service
   systemctl enable rmx3820-audio-init.service
   systemctl enable upower.service || true
-  systemctl enable phosh.service || true
+  systemctl enable rtkit-daemon.service || true
+  systemctl enable power-profiles-daemon.service || true
   systemctl enable rmx3820-watchdog.service
   systemctl mask systemd-networkd-wait-online.service || true
   systemctl mask systemd-resolved.service || true
