@@ -91,7 +91,9 @@ CONFIG_DRM_PANEL_TIANMA_NT37705=m
 CONFIG_DRM_SIMPLEDRM=m
 CONFIG_SM_DISPCC_8550=y
 CONFIG_SM_GPUCC_8550=y
-CONFIG_SM_VIDEOCC_8550=m
+# Iris VPU depends on videocc power domains/clocks; keep built-in so it never
+# races with qcom_iris module load during RAM-boot (deferred probe timeout).
+CONFIG_SM_VIDEOCC_8550=y
 CONFIG_SM_CAMCC_8550=m
 CONFIG_QCOM_OCMEM=m
 
